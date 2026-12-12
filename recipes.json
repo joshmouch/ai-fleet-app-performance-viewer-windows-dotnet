@@ -12,10 +12,10 @@
         "operation": "publish",
         "format": "npm",
         "hostPackage": {
-          "package": "@joshmouch/ai-fleet-app-performance-viewer-windows",
-          "description": "The AI Fleet performance viewer (ai-fleet-app-performance-viewer-windows.exe), a Windows desktop app, framework-dependent on the .NET 10 desktop runtime, from the cluster Verdaccio as @joshmouch/ai-fleet-app-performance-viewer-windows.",
+          "package": "@joshmouch/ai-fleet-app-performance-viewer-windows-dotnet",
+          "description": "The AI Fleet performance viewer (ai-fleet-app-performance-viewer-windows-dotnet.exe), a Windows desktop app, framework-dependent on the .NET 10 desktop runtime, from the cluster Verdaccio as @joshmouch/ai-fleet-app-performance-viewer-windows-dotnet.",
           "scoop": {
-            "bin": "ai-fleet-app-performance-viewer-windows.exe"
+            "bin": "ai-fleet-app-performance-viewer-windows-dotnet.exe"
           }
         }
       },
