@@ -1,15 +1,17 @@
 {
   "recipes": [
     "dotnet-repo",
-    "host-build"
+    "host-build",
+    "package"
   ],
   "buildOutcomes": {
     "host-package-windows-x64": {
       "kind": "package",
-      "recipe": "dotnet-repo",
-      "project": ".",
+      "dockerfile": {
+        "path": "Dockerfile",
+        "stage": "package"
+      },
       "output": {
-        "operation": "publish",
         "format": "npm",
         "hostPackage": {
           "package": "@joshmouch/ai-fleet-app-performance-viewer-windows",
@@ -18,10 +20,6 @@
             "bin": "ai-fleet-app-performance-viewer-windows.exe"
           }
         }
-      },
-      "dockerfile": {
-        "path": "Dockerfile",
-        "stage": "package"
       }
     }
   },
