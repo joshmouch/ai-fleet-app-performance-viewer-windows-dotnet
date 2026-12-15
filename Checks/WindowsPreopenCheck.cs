@@ -37,7 +37,7 @@ internal static class WindowsPreopenCheck
         try
         {
             new Span<byte>((void*)buffer, Block).Clear();
-            string[] paths = ["first", "second"].Select(name => Path.Combine(Directory.CreateDirectory(Path.Combine(folder, name)).FullName,
+            string[] paths = new[] { "first", "second" }.Select(name => Path.Combine(Directory.CreateDirectory(Path.Combine(folder, name)).FullName,
                 "viewer-held.dat")).ToArray();
             foreach (string path in paths)
                 handles.Add(File.OpenHandle(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete,

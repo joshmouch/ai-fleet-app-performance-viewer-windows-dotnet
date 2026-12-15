@@ -68,7 +68,7 @@ internal static class SharedCollectorCheck
             for (int index = 1; index < probe.Length; index++) start.Environment[$"Sources__0__Arguments__{index - 1}"] = probe[index];
             var log = new ConcurrentQueue<string>();
             var process = new Process { StartInfo = start };
-            DataReceivedEventHandler keep = (_, line) =>
+            DataReceivedEventHandler keep = (sender, line) =>
             {
                 if (line.Data == null) return;
                 log.Enqueue(line.Data + "\n");
