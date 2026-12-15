@@ -66,7 +66,12 @@ dotnet build Checks/PerformanceViewer.Checks.csproj -c Release
 dotnet Checks/bin/Release/net10.0/PerformanceViewer.Checks.dll --disk-conformance http://127.0.0.1:5217
 ```
 
-The test opens an in-memory reader for read and write completions from the Windows Kernel-Disk provider that
+The other live checks are modes of the same program: `--shared-collector <published PerformanceViewer.Web executable>` (one loopback
+port admits one collector; CI runs it), `--preopen <stable collector> <candidate collector>` (manifest disk fallback on Windows with files
+opened before capture), `--orbstack-viewer <published Web folder> <MacCollector.dll> <OrbStack machine>` and `--mac-live <checkout>`
+(macOS, see MacCollector/README.md). The browser checks use Playwright's Chromium, or the channel VIEWER_TEST_BROWSER_CHANNEL names.
+
+The disk conformance test opens an in-memory reader for read and write completions from the Windows Kernel-Disk provider that
 Resource Monitor uses. It compares all-disk totals over three matched intervals of at least 60 seconds.
 It permits a 5% difference in combined bytes and reports the read and write differences separately. The
 reference bounds account for the 100 ms buckets at the start and end of each interval. It also requires exact
@@ -107,13 +112,13 @@ The local command can be an absolute path to the published executable. The remot
 
 `Native/PerformanceViewer.Native.csproj` opens the local Razor UI in a .NET MAUI WebView. The web host owns sampling. Package mode runs the web host and collector from the installed release. Source mode watches the checkout and builds the web host and collector into the viewer's local app-data runtime directory on Windows. The runtime directory gives the binaries the same Windows integrity level as other viewer components. Source edits rebuild the host and reload the page in the existing desktop window. Both modes use loopback port 5217 by default, so one mode can own the local live collectors at a time.
 
-The Windows bundle scripts live in `Native/`. `Build-ViewerPackage.ps1` builds a versioned ZIP. From the viewer checkout, use PowerShell 7 on the signed-in Windows desktop to install or update both modes and pin them to the taskbar.
+The launcher project owns the Windows bundle and its install. `dotnet msbuild Native/Launcher/PerformanceViewer.Launcher.csproj -t:ViewerPackage -p:ViewerVersion=<version> -p:ViewerPackageOutput=<folder>` builds a versioned ZIP. From the viewer checkout, on the signed-in Windows desktop, install or update both modes and pin them to the taskbar:
 
 ```powershell
-./Native/Install-Viewer.ps1 -Mode Both -Package 'C:\Downloads\PerformanceViewer-win-x64.zip'
+dotnet run --project Native/Launcher -- install --mode Both --package 'C:\Downloads\PerformanceViewer-win-x64.zip'
 ```
 
-**Performance Viewer (Source)** runs from the checkout containing the installer. Use `-SourceCheckout` to point it at a different checkout. **Performance Viewer (Package)** runs from the ZIP. To update both, rerun the same command with the new ZIP. Existing pins keep their position and launcher path. The first pin for each mode uses the Windows 11 taskbar in the signed-in session. The `Package` and `Source` modes remain available for separate installs.
+**Performance Viewer (Source)** runs from the checkout in the current directory. Use `--source-checkout` to point it at a different checkout. **Performance Viewer (Package)** runs from the ZIP. To update both, rerun the same command with the new ZIP. Existing pins keep their position and launcher path. The first pin for each mode uses the Windows 11 taskbar in the signed-in session. The `Package` and `Source` modes remain available for separate installs.
 
 The shell and launcher declare their own versions in their project files. Each mode has an installation record that selects its shell and release or checkout. The launcher updates the shell selection at install time, and the shell checks the web host's startup protocol. Normal desktop launches request Windows elevation for file I/O tracing when needed. Declining the prompt opens the viewer with CPU usage and disk counters available. Creating a taskbar pin does not start the collector.
 

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Packs the performance viewer as the host package @joshmouch/ai-fleet-app-performance-viewer-windows (recipes.json outcome
+# Packs the performance viewer as the host package @joshmouch/ai-fleet-app-performance-viewer-windows-dotnet (recipes.json outcome
 # host-package-windows-x64, stage package): the win-x64 single-file executable, framework-dependent as the project declares, cross-built
 # on Linux (EnableWindowsTargeting brings the Windows desktop reference packs). Its checks run on Windows (.github/workflows).
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
@@ -14,8 +14,8 @@ COPY --link Core/PerformanceViewer.Core.csproj Core/
 RUN --mount=type=cache,target=/cache/nuget/packages,sharing=shared dotnet restore PerformanceViewer.csproj -p:EnableWindowsTargeting=true
 COPY --link . .
 RUN --mount=type=cache,target=/cache/nuget/packages,sharing=shared dotnet publish PerformanceViewer.csproj -c Release --no-restore -p:EnableWindowsTargeting=true -o /out \
- && mkdir /pkg && cp "/out/AI Fleet Cluster Performance Viewer.exe" /pkg/ai-fleet-app-performance-viewer-windows.exe \
- && printf '{"name":"@joshmouch/ai-fleet-app-performance-viewer-windows","version":"%s","description":"The AI Fleet performance viewer, a Windows desktop app","license":"MIT","os":["win32"],"files":["*.exe","LICENSE"]}\n' \
+ && mkdir /pkg && cp "/out/AI Fleet Cluster Performance Viewer.exe" /pkg/ai-fleet-app-performance-viewer-windows-dotnet.exe \
+ && printf '{"name":"@joshmouch/ai-fleet-app-performance-viewer-windows-dotnet","version":"%s","description":"The AI Fleet performance viewer, a Windows desktop app","license":"MIT","os":["win32"],"files":["*.exe","LICENSE"]}\n' \
       "$(dotnet msbuild PerformanceViewer.csproj -nologo -getProperty:Version)" > /pkg/package.json \
  && cp LICENSE /pkg/
 
