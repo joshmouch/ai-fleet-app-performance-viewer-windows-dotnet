@@ -13,15 +13,18 @@ jobs:
         with:
           persist-credentials: false
       # The embedded guest samplers are sibling repositories (README "Configuration"); the build reads them from these checkouts.
+      # Each is private and read through its own read-only deploy key (the default token reaches only this repository).
       - uses: actions/checkout@v7.0.1
         with:
           repository: joshmouch/ai-fleet-guest-sampler-python
           path: samplers/python
+          ssh-key: ${{ secrets.GUEST_SAMPLER_PYTHON_DEPLOY_KEY }}
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
           repository: joshmouch/ai-fleet-guest-sampler-shell
           path: samplers/shell
+          ssh-key: ${{ secrets.GUEST_SAMPLER_SHELL_DEPLOY_KEY }}
           persist-credentials: false
       - run: |
           echo "GuestSamplerPythonRoot=$env:GITHUB_WORKSPACE/samplers/python" >> $env:GITHUB_ENV
