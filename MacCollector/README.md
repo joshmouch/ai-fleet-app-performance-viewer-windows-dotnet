@@ -58,7 +58,7 @@ emits an empty CPU sample.
 
 ## Focused acceptance
 
-Publish Web with `dotnet publish Web -c Release`, then run python3 MacCollector/live_check.py on macOS. It starts the actual
+Build MacCollector with `dotnet build MacCollector` and publish Web with `dotnet publish Web -c Release`, then run `dotnet run --project Checks -- --mac-live .` from the checkout on macOS. It starts the actual
 shared Web viewer with one host collector; two known simultaneous readers/writers plus
 an independent background worker exercise it. It verifies consecutive host windows,
 constant capture identity, all four worker counters, background/unknown coverage,

@@ -1,7 +1,14 @@
-if (args is ["--disk-conformance", var viewer])
+// The live checks, each against a real host; with no arguments the program runs the offline checks below.
+switch (args)
 {
-    await WindowsDiskConformance.RunAsync(new Uri(viewer));
-    return;
+    case ["--disk-conformance", var viewer]: await WindowsDiskConformance.RunAsync(new Uri(viewer)); return;
+    case ["--shared-collector", var web]: SharedCollectorCheck.Run(web); return;
+    case ["--probe-collector", var observerPort, var stop]: SharedCollectorCheck.Probe(int.Parse(observerPort), stop); return;
+    case ["--preopen", var stable, var candidate]: WindowsPreopenCheck.Run(stable, candidate); return;
+    case ["--orbstack-viewer", var published, var collector, var guest]: await OrbStackViewerCheck.RunAsync(published, collector, guest); return;
+    case ["--mac-live", var checkout]: await MacLiveCheck.RunAsync(checkout); return;
+    case ["--mac-cpu-worker"]: MacLiveCheck.CpuWorker(); return;
+    case ["--mac-io-worker"]: MacLiveCheck.IoWorker(); return;
 }
 
 // Prevent a WMI process query from re-entering a collector refresh, regardless of
