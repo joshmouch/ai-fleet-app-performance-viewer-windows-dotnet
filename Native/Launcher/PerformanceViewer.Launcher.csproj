@@ -11,6 +11,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Platforms/Windows/ViewerWindowsIdentity.cs" Link="ViewerWindowsIdentity.cs" />
+    <!-- UseWPF drops System.IO from the implicit usings (WPF's own Path type); the launcher reads and writes files. -->
+    <Using Include="System.IO" />
   </ItemGroup>
 
   <!--
