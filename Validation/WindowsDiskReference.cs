@@ -1,12 +1,11 @@
 #nullable enable
-using System.Net;
-using System.Net.Http.Json;
-using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Session;
 
-internal static class WindowsDiskConformance
+namespace PerformanceViewer.Validation;
+
+public sealed class WindowsDiskReference(bool interactive = false) : IMetricProvider
 {
     private const int WindowCount = 3;
     private const int WindowSeconds = 60;
@@ -14,19 +13,19 @@ internal static class WindowsDiskConformance
     private const long SliceTicks = TimeSpan.TicksPerSecond / 10;
     // The Microsoft-Windows-Kernel-Disk provider used by Resource Monitor's WDC session.
     private static readonly Guid KernelDisk = new("C7BDE69A-E1E0-4177-B6EF-283AD1525271");
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    public MetricProviderInfo Info { get; } = new("resource-monitor-disk", "Resource Monitor - Disk",
+        interactive ? "Compares reads, writes and file-backed activity in one live window."
+            : "Compares reads, writes and file-backed activity across three matched windows.",
+        DeadlineSeconds: interactive ? 55 : 270, RefreshSeconds: 900, LiveWindows: true);
 
-    public static async Task RunAsync(Uri viewer)
+    public async Task<MetricReport> ReadAsync(Func<PerformanceWindow?> latest, CancellationToken stop)
     {
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("Disk conformance requires a Windows viewer and Windows ETW.");
 
-        using var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All })
-            { Timeout = TimeSpan.FromSeconds(6) };
-        var endpoint = new Uri(viewer, "/api/windows");
-        var initial = await ReadFrameAsync(http, endpoint);
+        var initial = latest();
         if (initial == null)
-            throw new InvalidOperationException("Open Source mode with live disk tracing on the local Windows host.");
+            return new(Info.Id, null, [], "Waiting for a live disk trace from this Windows host.", MetricIssue.NoSamples);
 
         var slices = new Dictionary<long, TraceSlice>();
         using var session = new TraceEventSession($"PerformanceViewer-DiskConformance-{Environment.ProcessId}");
@@ -38,12 +37,18 @@ internal static class WindowsDiskConformance
         var traceStart = DateTimeOffset.UtcNow;
         var processing = Task.Run(source.Process);
         List<DiskWindow> windows;
-        int lost;
+        int lost = 0;
         try
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds((WindowCount + 1) * WindowSeconds));
-            windows = await ReadWindowsAsync(http, endpoint, traceStart, deadline.Token);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            deadline.CancelAfter(TimeSpan.FromSeconds(Info.DeadlineSeconds - 7));
+            windows = await ReadWindowsAsync(latest, traceStart, initial, interactive ? 1 : WindowCount,
+                interactive ? 18 : WindowSeconds, deadline.Token);
             lost = session.EventsLost;
+        }
+        catch (TraceLoss loss)
+        {
+            return new(Info.Id, initial.Host, [], loss.Message, MetricIssue.TraceLost);
         }
         finally
         {
@@ -51,9 +56,9 @@ internal static class WindowsDiskConformance
             await processing.WaitAsync(TimeSpan.FromSeconds(6));
         }
         if (lost != 0)
-            throw new InvalidDataException($"The reference provider lost {lost} events.");
+            return new(Info.Id, initial.Host, [], $"The reference trace lost {lost:N0} events in this run.", MetricIssue.TraceLost);
 
-        var passed = true;
+        var results = new List<MetricResult>();
         foreach (var window in windows)
         {
             var lower = SumSlices(window.Start.UtcTicks, window.End.UtcTicks, includeEdges: false);
@@ -69,25 +74,22 @@ internal static class WindowsDiskConformance
             }).ToArray();
             var fileBytes = headerSamples.Sum(sample => sample.Reference.TotalBytes);
             var fileError = headerSamples.Sum(sample => Math.Abs(sample.Viewer.TotalBytes - sample.Reference.TotalBytes));
-            var headerPassed = headerSamples.Length >= 3 && fileBytes > 0 && fileError <= fileBytes * Tolerance &&
+            var headerPassed = headerSamples.Length >= (interactive ? 2 : 3) && fileBytes > 0 && fileError <= fileBytes * Tolerance &&
                 headerSamples.All(sample => sample.Reference.TotalBytes < 250_000_000 || sample.ErrorPercent <= 100 * Tolerance);
             var withinTolerance = lower.Total.TotalBytes != 0 && difference <= Tolerance &&
                 readDifference <= Tolerance && writeDifference <= Tolerance && headerPassed;
-            passed &= withinTolerance;
-            Console.WriteLine(JsonSerializer.Serialize(new
-            {
-                window.Start, window.End, window.Frames, window.Viewer, window.WindowsSystem,
-                window.WindowsSystemWithoutPath, window.DeviceMbPerSecond, window.LateBytes,
-                ReferenceLower = lower, ReferenceUpper = upper, ErrorPercent = 100 * difference,
-                ReadErrorPercent = 100 * readDifference, WriteErrorPercent = 100 * writeDifference,
-                FileActivity = headerSamples, FileActivityErrorPercent = fileBytes == 0 ? (double?)null : 100.0 * fileError / fileBytes,
-                FileActivityPassed = headerPassed,
-                Passed = withinTolerance
-            }, Json));
+            results.Add(new("Device read", "bytes", window.Start, window.End, lower.Total.ReadBytes, window.Viewer.ReadBytes,
+                readDifference <= Tolerance && lower.Total.TotalBytes > 0 ? MetricVerdict.Pass : MetricVerdict.Mismatch));
+            results.Add(new("Device write", "bytes", window.Start, window.End, lower.Total.WriteBytes, window.Viewer.WriteBytes,
+                writeDifference <= Tolerance && lower.Total.TotalBytes > 0 ? MetricVerdict.Pass : MetricVerdict.Mismatch));
+            results.Add(new("Disk Activity", "bytes across matched one-second samples", window.Start, window.End, fileBytes,
+                headerSamples.Sum(sample => sample.Viewer.TotalBytes),
+                headerPassed ? MetricVerdict.Pass : MetricVerdict.Mismatch));
+            results.Add(new("Combined transfers", "bytes", window.Start, window.End, lower.Total.TotalBytes,
+                window.Viewer.TotalBytes, withinTolerance ? MetricVerdict.Pass : MetricVerdict.Mismatch));
         }
-        if (!passed)
-            throw new InvalidDataException("Viewer transfer bytes or Disk Activity totals differed from the matching Windows reference by more than 5%.");
-
+        return new(Info.Id, initial.Host, results.ToArray(),
+            "Windows completion events on the same disks. The ETW totals exclude partial edge buckets.");
         void Record(TraceEvent entry)
         {
             var id = (int)entry.ID;
@@ -126,30 +128,28 @@ internal static class WindowsDiskConformance
         }
     }
 
-    private static async Task<List<DiskWindow>> ReadWindowsAsync(HttpClient http, Uri endpoint,
-        DateTimeOffset traceStart, CancellationToken stop)
+    private static async Task<List<DiskWindow>> ReadWindowsAsync(Func<PerformanceWindow?> latest,
+        DateTimeOffset traceStart, PerformanceWindow initial, int count, int seconds, CancellationToken stop)
     {
         var windows = new List<DiskWindow>();
         DiskWindow? window = null;
-        Guid capture = Guid.Empty;
-        long sequence = 0;
-        while (windows.Count < WindowCount)
+        var previous = initial;
+        while (windows.Count < count)
         {
             await Task.Delay(TimeSpan.FromSeconds(2), stop);
-            var frame = await ReadFrameAsync(http, endpoint, stop);
-            if (frame == null || frame.Capture == capture && frame.Sequence == sequence) continue;
-
+            var frame = latest();
+            if (frame == null || frame.Capture == previous.Capture && frame.Sequence <= previous.Sequence) continue;
             var disk = frame.DiskPaths;
             var start = disk.End.AddSeconds(-disk.Seconds);
-            if (start < traceStart || disk.Seconds <= 0) continue;
-            disk.RequireHostAggregate();
-            if (disk.EventsLost != 0)
-                throw new InvalidDataException($"The viewer lost {disk.EventsLost} disk events.");
-            if (frame.Capture != capture || frame.Sequence != sequence + 1 || window != null &&
-                Math.Abs((start - window.End).TotalMilliseconds) > 50)
+            int? lost = NewTraceLoss(previous, frame);
+            bool adjacent = previous.Capture == frame.Capture && frame.Sequence == previous.Sequence + 1;
+            previous = frame;
+            if (!adjacent || window != null && Math.Abs((start - window.End).TotalMilliseconds) > 50)
                 window = null;
-            capture = frame.Capture;
-            sequence = frame.Sequence;
+            if (start < traceStart || disk.Seconds <= 0 || !lost.HasValue) continue;
+            disk.RequireHostAggregate();
+            if (lost.Value > 0)
+                throw new TraceLoss($"The viewer trace lost {lost.Value:N0} events during this check.");
 
             var resources = frame.Resources!;
             var measured = disk.Totals();
@@ -185,12 +185,19 @@ internal static class WindowsDiskConformance
                 DiskIoMerge.Sum(system.Where(file => file.File.Path.Length == 0).Select(file => file.Totals)),
                 resources.Disks.Sum(d => d.ReadMiB.GetValueOrDefault() + d.WriteMiB.GetValueOrDefault()) * disk.Seconds,
                 activity, disk.LateBytes);
-            if ((window.End - window.Start).TotalSeconds < WindowSeconds) continue;
+            if ((window.End - window.Start).TotalSeconds < seconds) continue;
             windows.Add(window);
             window = null;
         }
         return windows;
     }
+
+    public static int? NewTraceLoss(PerformanceWindow previous, PerformanceWindow next) =>
+        previous.Capture != next.Capture || next.Sequence != previous.Sequence + 1 ||
+        next.DiskPaths.EventsLost < previous.DiskPaths.EventsLost
+            ? null : next.DiskPaths.EventsLost - previous.DiskPaths.EventsLost;
+
+    private sealed class TraceLoss(string message) : Exception(message);
 
     private static void CheckProjection(DiskIoRow[] rows, FileIoTotals original)
     {
@@ -200,18 +207,10 @@ internal static class WindowsDiskConformance
             throw new InvalidDataException("The viewer System and guest attribution did not conserve host I/O.");
     }
 
-    private static async Task<PerformanceWindow?> ReadFrameAsync(HttpClient http, Uri endpoint, CancellationToken stop = default)
-    {
-        var frames = await http.GetFromJsonAsync<SourceFrame[]>(endpoint, Json, stop);
-        return frames?.FirstOrDefault(s => s.Selected && !s.Replay && !s.Stale && s.Frame is { Resources: not null } frame &&
-            frame.Host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase))?.Frame;
-    }
-
     private static double Difference(long measured, long lower, long upper) =>
         measured < lower ? (double)(lower - measured) / lower : measured > upper
             ? (double)(measured - upper) / Math.Max(1, upper) : 0;
 
-    private sealed record SourceFrame(bool Selected, bool Replay, bool Stale, PerformanceWindow? Frame);
     private struct TraceSlice
     {
         [JsonInclude] public FileIoTotals Total;

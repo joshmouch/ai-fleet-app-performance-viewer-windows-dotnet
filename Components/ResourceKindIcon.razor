@@ -16,6 +16,13 @@
                 <rect x="2" y="2" width="8" height="7" rx="1" />
                 <rect x="6" y="7" width="8" height="7" rx="1" fill="Canvas" />
                 break;
+            case ResourceKind.ProcessTrees:
+            case ResourceKind.ProcessTree:
+                <path d="M4 4v7h8M4 8h8" />
+                <circle cx="4" cy="3" r="1.4" fill="Canvas" />
+                <circle cx="12" cy="8" r="1.4" fill="Canvas" />
+                <circle cx="12" cy="11" r="1.4" fill="Canvas" />
+                break;
             case ResourceKind.CpuGroup:
             case ResourceKind.Processor:
                 <rect x="4" y="4" width="8" height="8" rx="1" />
@@ -58,6 +65,7 @@
         ResourceKind.System => "System",
         ResourceKind.Host => Node.Type ?? "Host",
         ResourceKind.Processor => "Logical processor",
+        ResourceKind.ProcessTrees or ResourceKind.ProcessTree => "Process tree",
         ResourceKind.Disk => Node.Type ?? "Disk volume",
         ResourceKind.VirtualDisk => "Virtual disk file",
         ResourceKind.VirtualMachine when Node.Target == "WSL" => Node.Type ?? (Node.Machine == null ? "Shared WSL VM" : "WSL distribution"),

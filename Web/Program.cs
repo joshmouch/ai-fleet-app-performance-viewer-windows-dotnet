@@ -1,12 +1,24 @@
 using PerformanceViewer.Web;
 using PerformanceViewer;
+using Microsoft.Extensions.Configuration.Json;
 
 var builder = WebApplication.CreateBuilder(args);
+var validationFile = builder.Configuration["Validation:SettingsFile"] ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+    "AIFleetPerformanceViewerShell", "Validation", "appsettings.json");
+if (File.Exists(validationFile))
+{
+    var settings = new JsonConfigurationSource { Path = validationFile, Optional = true };
+    settings.ResolveFileProvider();
+    builder.Configuration.Sources.Insert(0, settings);
+}
 var port = builder.Configuration.GetValue("ViewerPort", 5217);
 builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
 builder.Configuration["AllowedHosts"] = "localhost;127.0.0.1";
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 builder.Services.AddSingleton<WindowSources>();
+builder.Services.AddSingleton<ValidationProviders>();
+builder.Services.AddHttpClient("validation")
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("file-history").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<PerformanceViewer.Components.IFileHistory, ClickHouseFileHistory>();
 builder.Services.AddHttpClient("metric-history").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -23,6 +35,13 @@ var app = builder.Build();
 app.UseResponseCompression();
 app.UseAntiforgery();
 app.MapStaticAssets();
+app.MapGet("/api/validation", (ValidationProviders providers) => providers.List());
+app.MapPost("/api/validation/{provider}", async (string provider, bool? extended, ValidationProviders providers, CancellationToken stop) =>
+{
+    if (!providers.Contains(provider) || extended == true && provider != "resource-monitor-disk")
+        return Results.NotFound();
+    return Results.Json(await providers.RunAsync(provider, stop, extended == true));
+});
 app.MapGet("/api/history/sources", (PerformanceViewer.Components.IFileHistory history, CancellationToken stop) => history.SourcesAsync(stop));
 app.MapGet("/api/history/window", async (string source, DateTimeOffset at, PerformanceViewer.Components.IFileHistory history, CancellationToken stop) =>
 {

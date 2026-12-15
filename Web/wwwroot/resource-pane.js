@@ -115,3 +115,71 @@ copyRowButton.addEventListener("click", async () => {
         copyStatus.textContent = "Clipboard access is unavailable.";
     }
 });
+
+// One set of handlers for every live rankings table.
+let rankingDrag;
+const rankingWidths = new WeakMap();
+function rankingWidthKey(surface) {
+    return `ai-fleet-performance-viewer.columns.${surface.dataset.rankingLayout}.widths`;
+}
+
+window.loadRankingWidths = function (surface) {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(rankingWidthKey(surface))) ?? {}; } catch {}
+    const entries = new Map(Object.entries(saved).filter(([key, width]) =>
+        /^[a-z\d-]+$/i.test(key) && typeof width === "number" && Number.isFinite(width) && width >= 44 && width <= 960));
+    rankingWidths.set(surface, entries);
+    for (const [key, width] of entries) surface.style.setProperty(`--ranking-column-${key}`, `${width}px`);
+};
+
+window.resetRankingWidths = function (surface) {
+    for (const key of rankingWidths.get(surface)?.keys() ?? []) surface.style.removeProperty(`--ranking-column-${key}`);
+    rankingWidths.set(surface, new Map());
+    try { localStorage.removeItem(rankingWidthKey(surface)); } catch {}
+};
+
+function rankingGrip(target) {
+    const grip = target.closest("[data-column-resize]");
+    const header = grip?.closest("th[data-column]");
+    const surface = header?.closest("[data-ranking-layout]");
+    return surface && { grip, header, surface, key: header.dataset.column };
+}
+
+function applyRankingWidth({ surface, key }, width, save = false) {
+    const value = Math.min(960, Math.max(44, Math.round(width)));
+    if (!rankingWidths.has(surface)) window.loadRankingWidths(surface);
+    const widths = rankingWidths.get(surface);
+    widths.set(key, value);
+    surface.style.setProperty(`--ranking-column-${key}`, `${value}px`);
+    if (save) {
+        try { localStorage.setItem(rankingWidthKey(surface), JSON.stringify(Object.fromEntries(widths))); } catch {}
+    }
+}
+
+document.addEventListener("pointerdown", event => {
+    const entry = rankingGrip(event.target);
+    if (!entry || event.button !== 0) return;
+    rankingDrag = { ...entry, x: event.clientX, width: entry.header.offsetWidth, id: event.pointerId };
+    entry.grip.setPointerCapture(event.pointerId);
+    event.preventDefault();
+});
+
+document.addEventListener("pointermove", event => {
+    if (rankingDrag?.id !== event.pointerId) return;
+    applyRankingWidth(rankingDrag, rankingDrag.width + event.clientX - rankingDrag.x);
+});
+
+function finishRankingResize(event) {
+    if (rankingDrag?.id !== event.pointerId) return;
+    applyRankingWidth(rankingDrag, rankingWidths.get(rankingDrag.surface)?.get(rankingDrag.key) ?? rankingDrag.width, true);
+    rankingDrag = null;
+}
+document.addEventListener("pointerup", finishRankingResize);
+document.addEventListener("pointercancel", finishRankingResize);
+
+document.addEventListener("keydown", event => {
+    const entry = rankingGrip(event.target);
+    if (!entry || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    applyRankingWidth(entry, entry.header.offsetWidth + (event.key === "ArrowRight" ? 12 : -12), true);
+});

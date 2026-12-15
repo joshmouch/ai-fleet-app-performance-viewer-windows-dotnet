@@ -30,6 +30,10 @@ internal sealed class ViewerApp : Application
         {
             if (started) return;
             started = true;
+#if WINDOWS
+            if (window.Handler?.PlatformView is Microsoft.UI.Xaml.Window nativeWindow)
+                ViewerWindowPlacement.Attach(nativeWindow, source);
+#endif
             _ = OpenViewer();
         };
         return window;

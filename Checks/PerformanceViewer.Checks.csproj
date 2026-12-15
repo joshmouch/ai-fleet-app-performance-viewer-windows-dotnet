@@ -10,5 +10,6 @@
     <ProjectReference Include="../Core/PerformanceViewer.Core.csproj" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.0" />
     <PackageReference Include="Microsoft.Playwright" Version="1.52.0" />
+    <ProjectReference Include="../Validation/PerformanceViewer.Validation.csproj" />
   </ItemGroup>
 </Project>

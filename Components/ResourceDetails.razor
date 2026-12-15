@@ -45,64 +45,8 @@
     }
     @if (!Loading && Data.Rows.Length > 0)
     {
-        var labels = Data.LabelColumns;
-        <div class="scroll" tabindex="0" role="region" aria-label="@(Paths ? "Path rankings" : "Process rankings")">
-            <table class="@(Paths ? "resource-path-rankings" : null)">
-                <thead><tr>
-                    @foreach (string column in labels) { <th scope="col" data-copy-label="@column">@column</th> }
-                    @foreach (var column in Columns)
-                    {
-                        bool sorted = Data.SortedBy == column.Key;
-                        <th scope="col" class="num" data-copy-label="@column.Label"
-                            aria-sort="@(sorted ? "descending" : null)" title="@column.Hint">
-                            @if (column.Metric.Sortable)
-                            {
-                                <button type="button" class="detail-sort" @onclick="() => SortChanged.InvokeAsync(column.Key)">
-                                    @column.Label @if (sorted) { <span aria-hidden="true">▼</span> }
-                                </button>
-                            }
-                            else { @column.Label }
-                        </th>
-                    }
-                </tr></thead>
-                <tbody>
-                @foreach (var group in Data.Bands(BandPercent))
-                {
-                    @if (group.Start is int start)
-                    {
-                        <tr class="resource-band" title="The range shows where these rows start in the running total. The actual share is the sum of these rows divided by the scope total.">
-                            <th colspan="@(Paths ? 2 : labels.Length)" scope="row">
-                                @start–@(Math.Min(100, start + BandPercent))% start · @ResourceDetailTable.FormatShare(group.Weight / Data.TotalWeight) actual
-                            </th>
-                            @if (Paths) { <td colspan="@(labels.Length - 2)" aria-hidden="true"></td> }
-                            @foreach (var column in Columns)
-                            { <td class="num">@(column.Peak ? "—" : column.Metric.Display(column.Metric.Subtotal(group.Rows, column.Index)))</td> }
-                        </tr>
-                    }
-                    @foreach (var row in group.Rows)
-                    {
-                        var fullPath = Paths && row.Labels[2].Length > 0 ? row.Labels[2] + row.Labels[1] : null;
-                        <tr data-copy-row="" tabindex="@(fullPath == null ? "0" : null)">
-                            @for (int index = 0; index < row.Labels.Length; index++)
-                            {
-                                var label = row.Labels[index];
-                                <td class="resource-cell" title="@label">
-                                    @if (index == 1 && fullPath != null)
-                                    {
-                                        <button type="button" class="file-path-button" data-full-path="@fullPath"
-                                            aria-label="@($"Show full path for {label}")" aria-haspopup="dialog">@label</button>
-                                    }
-                                    else { @label }
-                                </td>
-                            }
-                            @foreach (var column in Columns)
-                            { <td class="num">@column.Metric.Display(column.Peak ? row.Peaks?[column.Index] : row.Values[column.Index])</td> }
-                        </tr>
-                    }
-                }
-                </tbody>
-            </table>
-        </div>
+        <ResourceRankings @key="ColumnLayout" Data="Data" Label="@(Paths ? "Path rankings" : "Process rankings")" LayoutKey="@ColumnLayout"
+            BandPercent="BandPercent" Values="Values" SortChanged="SortChanged" />
     }
     else if (!Loading && Data.Note == null) { <div class="details-notice" role="status">No matching measurements</div> }
 </section>
@@ -116,16 +60,10 @@
     [Parameter] public EventCallback Close { get; set; }
     [Parameter] public EventCallback<string> SortChanged { get; set; }
     private bool Paths;
+    private string ColumnLayout => Paths ? "disk-paths" : Disk ? "disk-processes" : "cpu-processes";
     private ResourceDetailTable? data;
     private ResourceDetailTable Data => data!;
     private bool Loading => data == null;
-    private sealed record DetailColumn(ResourceDetailMetric Metric, int Index, bool Peak)
-    {
-        public string Key => Peak ? Metric.Key + "-peak" : Metric.Key;
-        public string Label => Peak ? "Peak " + Metric.Label : Metric.Format == "N2" ? "Avg " + Metric.Label : Metric.Label;
-        public string? Hint => Peak ? "Highest value in one observation within this measurement window." : Metric.Hint;
-    }
-    private DetailColumn[] Columns = [];
     private int request;
     protected override void OnInitialized() => Paths = Disk;
     protected override Task OnParametersSetAsync() => Refresh();
@@ -142,11 +80,5 @@
         var next = await Read(Node, Paths);
         if (version != request) return;
         data = next;
-        Columns = next.Metrics.SelectMany((metric, index) => Values switch
-        {
-            SampleValueMode.Average => new[] { new DetailColumn(metric, index, false) },
-            SampleValueMode.Peak => [new DetailColumn(metric, index, true)],
-            _ => [new DetailColumn(metric, index, false), new DetailColumn(metric, index, true)]
-        }).ToArray();
     }
 }

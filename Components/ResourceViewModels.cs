@@ -22,17 +22,19 @@ public sealed record ResourceDetailMetric(string Key, string Label, string Forma
 }
 
 public sealed record ResourceDetailRow(string[] Labels, double?[] Values, double Weight = 0, string? Host = null, string? Guest = null,
-    double?[]? Peaks = null);
+    double?[]? Peaks = null, string?[]? DisplayValues = null, string? Hint = null);
 public sealed record ResourceDetailBand(int? Start, ResourceDetailRow[] Rows)
 {
     public double Weight => Rows.Sum(row => row.Weight);
 }
 
 public sealed record ResourceDetailTable(ResourceDetailMetric[] Metrics, ResourceDetailRow[] Rows, double TotalWeight = 0,
-    string? Note = null, string? Summary = null, bool Paths = false, string? SortedBy = null, string? BandIssue = null)
+    string? Note = null, string? Summary = null, bool Paths = false, string? SortedBy = null, string? BandIssue = null,
+    bool ShowParent = false, string[]? TextColumns = null)
 {
     public static readonly string[] ProcessColumns = ["Process", "PID", "Environment"];
-    public string[] LabelColumns => Paths ? ["Process", "File", "Folder", "PID", "Environment"] : ProcessColumns;
+    public string[] LabelColumns => TextColumns ?? (Paths ? ["Process", "File", "Folder", "PID", "Environment"] :
+        ShowParent ? [..ProcessColumns, "Parent process"] : ProcessColumns);
     public static string[] Identity(string process, int pid, string environment, FileIoKey? file = null)
     {
         var identity = new[] { process, pid < 0 ? "" : pid.ToString(CultureInfo.CurrentCulture), environment };

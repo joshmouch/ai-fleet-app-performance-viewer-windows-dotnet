@@ -17,6 +17,10 @@
                 <div class="switch" role="group" aria-label="Show resources">
                     <button type="button" aria-pressed="@Pressed(preferences.ShowCpu)" @onclick="ToggleCpu">CPU</button>
                     <button type="button" aria-pressed="@Pressed(preferences.ShowDisk)" @onclick="ToggleDisk">Disk</button>
+                    @if (Validation != null)
+                    {
+                        <button type="button" aria-pressed="@Pressed(ValidationVisible)" @onclick="ToggleValidation">Validation</button>
+                    }
                 </div>
                 <button type="button" aria-expanded="@Pressed(settings)" aria-controls="view-settings"
                     @onclick="ToggleSettings">View settings @(settings ? "▴" : "▾")</button>
@@ -99,6 +103,24 @@
                                 <option value="@SampleValueMode.Peak">Peak</option>
                                 <option value="@SampleValueMode.Both">Both</option>
                             </select></label>
+                            @if (preferences.ShowCpu)
+                            {
+                                <label title="Metric used to color and order CPU cards">CPU card activity
+                                    <select @bind="preferences.CpuCardMetric" @bind:after="Save">
+                                        @foreach (var metric in ResourceCardActivity.Metrics(false))
+                                        { <option value="@metric">@ResourceCardActivity.Label(metric)</option> }
+                                    </select>
+                                </label>
+                            }
+                            @if (preferences.ShowDisk)
+                            {
+                                <label title="File I/O uses Windows trace bytes. Active time uses device counters.">Disk card activity
+                                    <select @bind="preferences.DiskCardMetric" @bind:after="Save">
+                                        @foreach (var metric in ResourceCardActivity.Metrics(true))
+                                        { <option value="@metric">@ResourceCardActivity.Label(metric)</option> }
+                                    </select>
+                                </label>
+                            }
                             <label>Cards per level <input type="number" min="1" max="100" @bind="preferences.MaxCards" @bind:after="Save" /></label>
                             <label>Detail rows <input type="number" min="1" max="100" @bind="preferences.MaxRows" @bind:after="Save" /></label>
                             <label>Table band % <input type="number" min="1" max="100" @bind="preferences.Band" @bind:after="Save" /></label>
@@ -161,21 +183,23 @@
             </div>
             @if (preferenceError != null) { <p class="preference-error" role="status">@preferenceError</p> }
         </div>
-        @if (!preferences.ShowCpu && !preferences.ShowDisk)
+        @if (!ValidationVisible && !preferences.ShowCpu && !preferences.ShowDisk)
         {
             <MeasurementNotice Title="Turn on CPU or Disk to view activity" />
         }
-        <div class="viewer-sections @(Combined ? "viewer-combined" : "")">
-            <ResourceSection Sources="Sources" Preferences="preferences" Visible="preferences.ShowCpu" Combined="Combined" Filter="@filter"
+        <div class="viewer-sections">
+            <ResourceSection Sources="Sources" Preferences="preferences" Visible="@preferences.ShowCpu" Combined="Combined" Filter="@filter"
                 SavePreferences="Save" SharedScope="sharedScope" SharedScopeChanged="ChangeScope" />
-            <ResourceSection Sources="Sources" Preferences="preferences" Visible="preferences.ShowDisk" Combined="Combined" Filter="@filter"
+            <ResourceSection Sources="Sources" Preferences="preferences" Visible="@preferences.ShowDisk" Combined="Combined" Filter="@filter"
                 Disk="true" Archive="archive" SavePreferences="Save" SharedScope="sharedScope" SharedScopeChanged="ChangeScope" />
+            @if (ValidationVisible) { @Validation }
         </div>
     }
 </main>
 
 @code {
     [Parameter] public SourceWindow[] Sources { get; set; } = [];
+    [Parameter] public RenderFragment? Validation { get; set; }
     private const string PreferenceKey = "ai-fleet-performance-viewer.preferences.v1";
     private ViewerPreferences preferences = new();
     private bool ready, settings, settingsOpened, timelines;
@@ -183,7 +207,9 @@
     private string filter = "";
     private ResourceScope sharedScope = new();
     private HistorySelection archive = new(false, null);
-    private bool Combined => preferences.ShowCpu && preferences.ShowDisk;
+    private bool ValidationVisible => Validation != null && preferences.ShowValidation;
+    private bool Combined => preferences.ShowCpu && preferences.ShowDisk ||
+        ValidationVisible && (preferences.ShowCpu || preferences.ShowDisk);
     private bool ByVolumes => preferences.DiskLayout.Hierarchy == DiskHierarchy.Volumes;
     private string DiskLayoutPreview => preferences.DiskLayout switch
     {
@@ -231,6 +257,7 @@
 
     private Task ToggleCpu() { preferences.ShowCpu = !preferences.ShowCpu; return Save(); }
     private Task ToggleDisk() { preferences.ShowDisk = !preferences.ShowDisk; return Save(); }
+    private Task ToggleValidation() { preferences.ShowValidation = !preferences.ShowValidation; return Save(); }
     private void ChangeScope(ResourceScope scope) => sharedScope = scope;
     private Task ChangeHost() { sharedScope = new(); return Save(); }
     private void ToggleSettings() { settings = !settings; settingsOpened = true; }

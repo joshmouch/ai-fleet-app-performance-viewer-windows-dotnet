@@ -60,7 +60,7 @@ internal static class WindowsSampleStream
 
             var captureId = Guid.NewGuid();
             DateTimeOffset? boot = ReadBoot();
-            var hostCounters = new HostProcessCpu();
+            using var hostCounters = new WindowsProcessCpu();
             await using var guestSamples = collectGuests ? new WindowsGuestSamples(index, hostCounters.Snapshot) : null;
             using var resourceCounters = collectResources ? new WindowsResourceCounters(disks) : null;
             using var capture = new VolumeFileIo(true, Array.Empty<int>(), index, frameIntervals, hostCounters.Snapshot);

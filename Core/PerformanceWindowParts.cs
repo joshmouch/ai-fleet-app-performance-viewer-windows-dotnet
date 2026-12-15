@@ -39,7 +39,11 @@ public static class PerformanceWindowParts
             Seconds = seconds,
             Rows = JoinRows(samples.SelectMany(sample => sample.Rows.Select(row => (Row: row, sample.Seconds))), seconds),
             TotalCores = Mean(samples.Select(sample => ((double?)sample.TotalCores, sample.Seconds))).GetValueOrDefault(),
-            ProcessCores = Mean(samples.Select(sample => ((double?)sample.ProcessCores, sample.Seconds))).GetValueOrDefault()
+            ProcessCores = Mean(samples.Select(sample => ((double?)sample.ProcessCores, sample.Seconds))).GetValueOrDefault(),
+            ProcessParents = samples.Any(sample => sample.ProcessParents != null)
+                ? samples.Reverse().SelectMany(sample => sample.ProcessParents ?? [])
+                    .DistinctBy(link => (link.Child.Pid, link.Child.Started)).ToArray()
+                : null
         };
     }
 

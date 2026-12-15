@@ -20,7 +20,8 @@
                 EmptyCards="@EmptyCards" Breakdown="@ReadBreakdown()" BreakdownParts="@ReadBreakdownParts()" Values="Preferences.SampleValues"
                 OverviewContext="@diskCoverage.Label" OverviewContextHint="@diskCoverage.Hint"
                 BandPercent="@Math.Clamp(Preferences.Band ?? 0, 0, 100)" Selection="Select" Scope="ChangeScope"
-                SortChanged="ChangeSort"
+                SortChanged="ChangeSort" CardOrder="Preferences.CardOrder" ChangeCardOrder="CycleCardOrder"
+                ActivityShare="ActivityShare" ReadCardMetric="ReadCardMetric" ChangeCardMetric="ChangeCardMetric"
                 PaneOpen="@(!closedPanes.Contains(scope.Id))" OpenPane="OpenPane" ClosePane="ClosePane">
                 <Breadcrumb>
                     @if (Combined) { <span class="resource-section-label">@(Disk ? "Disk" : "CPU")</span> }
@@ -112,7 +113,9 @@
                         yield return host;
                 }
             }
-            foreach (var parent in PathTo(sharedRoot, scope.Id).SkipLast(1)) yield return parent;
+            var path = PathTo(sharedRoot, scope.Id).ToArray();
+            if (path.Length == 0 && sharedRoot.Id != scope.Id) yield return sharedRoot;
+            foreach (var parent in path.SkipLast(1)) yield return parent;
         }
     }
     private string? EmptyCards
@@ -121,6 +124,8 @@
         {
             if (Archive.Active) return null;
             if (Filter.Length > 0) return "No cards match the current search and activity filters.";
+            if (scope.Kind == ResourceKind.ProcessTree && scope.Reading.Active == null)
+                return "No activity from this process tree in the latest sample.";
             if (Disk && Preferences.DiskLayout.VirtualDisksOnly)
                 return "No virtual disk files match the current scope and activity filters.";
             if (Disk && Preferences.DiskLayout.BusyFolders && (scope.Kind == ResourceKind.Folder ||
@@ -177,7 +182,10 @@
         sharedRoot = Archive.Active ? root : ResourceTree.ResolveScope(root, SharedScope, Disk);
         nodes.TryAdd(sharedRoot.Id, sharedRoot);
         scope = localScopeId == null ? sharedRoot :
-            ResourceTree.Walk(sharedRoot).FirstOrDefault(node => node.Id == localScopeId) ?? sharedRoot;
+            ResourceTree.Walk(sharedRoot).FirstOrDefault(node => node.Id == localScopeId) ??
+            (scope?.Id == localScopeId && scope.Kind == ResourceKind.ProcessTree
+                ? scope with { Children = [], Reading = default, HostShare = null } : sharedRoot);
+        nodes.TryAdd(scope.Id, scope);
         if (scope.Id == sharedRoot.Id)
         {
             localScopeId = null;
@@ -277,10 +285,52 @@
         }
         return [];
     }
-    private ResourceCardEntry[] ReadChildren(ResourceNode node) => Disk
-        ? diskCards.GetValueOrDefault(node.Id) ?? []
-        : node.Children.Where(ShowCpuNode).Take(Math.Clamp(Preferences.MaxCards, 1, 100))
-            .Select(child => new ResourceCardEntry(child, child.Reading)).ToArray();
+    private readonly Dictionary<string, ResourceCardMetric> cardMetrics = new(StringComparer.Ordinal);
+
+    private ResourceCardMetric GlobalCardMetric => Disk ? Preferences.DiskCardMetric : Preferences.CpuCardMetric;
+    private ResourceCardMetric? ReadCardMetric(string id) => cardMetrics.TryGetValue(id, out var metric) ? metric : null;
+    private void ChangeCardMetric((string Id, ResourceCardMetric? Metric) change)
+    {
+        if (change.Metric is { } metric) cardMetrics[change.Id] = metric;
+        else cardMetrics.Remove(change.Id);
+    }
+
+    private Task CycleCardOrder()
+    {
+        Preferences.CardOrder = Preferences.CardOrder switch
+        {
+            ResourceCardOrder.Name => ResourceCardOrder.Activity,
+            ResourceCardOrder.Activity => ResourceCardOrder.BusiestDescendant,
+            _ => ResourceCardOrder.Name
+        };
+        return SavePreferences.InvokeAsync();
+    }
+
+    private double? ActivityShare(ResourceNode node)
+    {
+        var host = root.Children.FirstOrDefault(child => child.Kind == ResourceKind.Host && child.Host == node.Host) ?? root;
+        return ResourceCardActivity.Share(node, host, ReadCardMetric(node.Id) ?? GlobalCardMetric);
+    }
+
+    private IEnumerable<ResourceNode> EligibleChildren(ResourceNode node) => Disk
+        ? (diskCards.GetValueOrDefault(node.Id) ?? []).Select(entry => entry.Node)
+        : node.Children.Where(ShowCpuNode);
+
+    private ResourceCardEntry[] ReadChildren(ResourceNode node)
+    {
+        var metric = ReadCardMetric(node.Id) ?? GlobalCardMetric;
+        var children = EligibleChildren(node);
+        var sorted = Preferences.CardOrder switch
+        {
+            ResourceCardOrder.Activity => children.OrderByDescending(child => ResourceCardActivity.Value(child, metric)),
+            ResourceCardOrder.BusiestDescendant => children.OrderByDescending(child =>
+                ResourceCardActivity.Busiest(child, metric, EligibleChildren)),
+            _ => children.OrderBy(_ => 0)
+        };
+        return sorted.ThenBy(child => child.Name, StringComparer.OrdinalIgnoreCase).ThenBy(child => child.Id, StringComparer.Ordinal)
+            .Take(Math.Clamp(Preferences.MaxCards, 1, 100)).Select(child => new ResourceCardEntry(child, child.Reading)).ToArray();
+    }
+
     private bool ShowCpuNode(ResourceNode node) =>
         ((Matches(node.Name) || Matches(node.Type)) && (node.Reading.Active == null || node.Reading.Active >= Preferences.MinCpuActivity)) ||
         node.Children.Any(ShowCpuNode);
@@ -297,12 +347,7 @@
                 .Select(child => Visit(child, matches)).Where(child => child.Visible).ToArray();
             if (children.Length > 0)
             {
-                diskCards[node.Id] = children.OrderByDescending(child => child.Reading.Active)
-                    .ThenByDescending(child => DiskActivity.Transfer(child.Reading))
-                    .ThenBy(child => child.Node.Name, StringComparer.OrdinalIgnoreCase)
-                    .Take(Math.Clamp(Preferences.MaxCards, 1, 100))
-                    .Select(child => new ResourceCardEntry(child.Node, child.Reading))
-                    .ToArray();
+                diskCards[node.Id] = children.Select(child => new ResourceCardEntry(child.Node, child.Reading)).ToArray();
             }
             var reading = node.Reading;
             bool passes = DiskActivity.MeetsCutoffs(reading, Preferences.MinDiskActivity, Preferences.MinRate);
@@ -331,16 +376,24 @@
             return new(metrics, [], Note: "Process CPU is measured across the host. Per-processor attribution is unavailable.");
         var frames = FramesFor(node).ToArray();
         bool guests = node.Id.EndsWith("/guests", StringComparison.Ordinal);
+        bool processScope = node.Kind is ResourceKind.ProcessTree or ResourceKind.ProcessTrees;
+        var processIds = processScope
+            ? ResourceTree.Walk(node).Select(child => child.Process).OfType<CpuProcessIdentity>()
+                .Select(process => (process.Pid, process.Started)).ToHashSet()
+            : null;
         IEnumerable<RankedCpuProcess> Processes(PerformanceWindow frame) =>
             GuestProjection.CpuRows(frame, target => Preferences.IncludesGuest(frame.Host, target))
             .Where(row => (node.Machine == null || row.Machine == node.Machine) &&
                 (node.Target == null || row.Target == node.Target) &&
+                (!processScope || row.Target == null && processIds!.Contains((row.Row.Pid, row.Row.Started))) &&
                 (!guests || row.Target != null && Preferences.IncludesGuest(frame.Host, row.Target)));
         var rows = frames.SelectMany(frame =>
         {
             bool hasParts = frame.Parts is { Length: > 0 };
             var parts = hasParts ? frame.Parts! : [frame];
             var seconds = parts.Sum(part => part.Cpu.Seconds);
+            var parents = (frame.Cpu.ProcessParents ?? []).ToDictionary(link => (link.Child.Pid, link.Child.Started),
+                link => link.Parent);
             return parts.SelectMany(part => Processes(part).Select(row => (row, part.Cpu.Seconds)))
                 .GroupBy(item => (item.row.Machine, item.row.Row.Pid, item.row.Row.Started, item.row.Row.Process, item.row.Target))
                 .Select(observations =>
@@ -348,16 +401,19 @@
                     var item = observations.Key;
                     var hostRates = observations.Select(part => (part.row.HostPercent, part.Seconds));
                     var guestRates = observations.Select(part => (Rate: 100 * part.row.Row.GuestCpuShare, part.Seconds));
-                    return (Eligible: Matches(item.Process) || Matches(item.Machine), Row: new ResourceDetailRow(
-                        ResourceDetailTable.Identity(item.Process, item.Pid, item.Machine),
+                    var parent = item.Target == null ? parents.GetValueOrDefault((item.Pid, item.Started)) : null;
+                    var parentLabel = parent == null ? "" : $"{parent.Process} ({parent.Pid})";
+                    return (Eligible: Matches(item.Process) || Matches(item.Machine) || Matches(parentLabel) ||
+                        (processScope && Matches(node.Name)), Row: new ResourceDetailRow(
+                        [..ResourceDetailTable.Identity(item.Process, item.Pid, item.Machine), parentLabel],
                         [SampleStatistics.Average(hostRates, seconds), SampleStatistics.Average(guestRates)],
                         Host: frame.Host, Guest: item.Machine,
                         Peaks: hasParts ? [SampleStatistics.Peak(hostRates.Select(part => part.HostPercent)),
                             SampleStatistics.Peak(guestRates.Select(part => part.Rate))] : null));
                 });
         });
-        string? summary = frames.Length == 1 && node.Machine == null ? CpuCoverageSummary(frames[0], node, guests) : null;
-        return ResourceDetailTable.Rank(metrics, rows, Sort, Preferences.MaxRows, summary: summary);
+        string? summary = !processScope && frames.Length == 1 && node.Machine == null ? CpuCoverageSummary(frames[0], node, guests) : null;
+        return ResourceDetailTable.Rank(metrics, rows, Sort, Preferences.MaxRows, summary: summary) with { ShowParent = true };
     }
 
     private string? CpuCoverageSummary(PerformanceWindow frame, ResourceNode node, bool guests)

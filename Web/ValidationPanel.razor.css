@@ -1,0 +1,21 @@
+.validation-switches { flex-wrap: wrap; padding: .12rem 0; }
+.validation-switches .validation-provider-group {
+    display: inline-flex; align-items: center; flex-wrap: wrap; gap: .16rem;
+    border-inline-end: 1px solid color-mix(in srgb, CanvasText 25%, Canvas); padding-inline: .22rem .4rem;
+}
+.validation-provider-group > span { font-size: .78rem; font-weight: 650; }
+.validation-switches button { padding: .13rem .3rem; font-size: .8rem; }
+.validation-details .resource-details-tabs { font-size: .88rem; }
+.validation-details .resource-detail-facts { gap: .32rem; flex-wrap: wrap; }
+.validation-details .details-notice { flex: none; font-size: .82rem; }
+.validation-details ::deep table { table-layout: fixed; min-width: 27.5rem; font-size: .8rem; }
+.validation-details ::deep th:nth-child(2) { width: 8rem; }
+.validation-details ::deep th:nth-child(3) { width: 5rem; }
+.validation-details ::deep th:nth-child(4) { width: 6rem; }
+.validation-details ::deep th:nth-child(5) { width: 5rem; }
+.validation-details ::deep td:nth-child(3),
+.validation-details ::deep td.num { white-space: normal; overflow-wrap: anywhere; }
+.validation-details [data-verdict="Pass"] { color: light-dark(#10623a, #a2e3bb); }
+.validation-details [data-verdict="Missing"], .validation-details [data-verdict="Mismatch"] {
+    color: light-dark(#a32920, #ffaaa3); font-weight: 600;
+}

@@ -1,6 +1,6 @@
 #nullable enable
 
-public enum ResourceKind { System, Host, CpuGroup, Processor, Disk, WindowsIo, UnattributedIo, VirtualMachine, GuestCpuDistribution, VirtualDisk, GuestDevice, Folder }
+public enum ResourceKind { System, Host, CpuGroup, Processor, Disk, WindowsIo, UnattributedIo, VirtualMachine, GuestCpuDistribution, VirtualDisk, GuestDevice, Folder, ProcessTrees, ProcessTree }
 public enum DiskHierarchy { Volumes, Environments }
 
 public sealed record DiskCardLayout(DiskHierarchy Hierarchy = DiskHierarchy.Volumes, bool BusyFolders = true,
@@ -20,7 +20,8 @@ public readonly record struct ResourceReading(double? Active = null, double? Rea
 public sealed record ResourceNode(string Id, string Name, string? Type, ResourceKind Kind, ResourceReading Reading,
     ResourceNode[] Children, string? Host = null, int? Disk = null, string? BackingPath = null,
     string? Target = null, string? Machine = null, string? Device = null, double? HostShare = null,
-    DateTimeOffset? MeasuredAt = null, string? FolderPath = null);
+    DateTimeOffset? MeasuredAt = null, string? FolderPath = null, CpuProcessIdentity? Process = null,
+    ResourceReading HostTransfer = default);
 
 public static class ResourceTree
 {
@@ -41,7 +42,8 @@ public static class ResourceTree
             Guests: CapacityAverage(hosts, capacity, reading => reading.Guests),
             Hypervisor: CapacityAverage(hosts, capacity, reading => reading.Hypervisor));
         return new("system", hosts.Length > 1 ? "All hosts" : "This system", null, ResourceKind.System, reading,
-            hosts.Length == 1 ? hosts[0].Children : hosts, Host: hosts.Length == 1 ? hosts[0].Host : null);
+            hosts.Length == 1 ? hosts[0].Children : hosts, Host: hosts.Length == 1 ? hosts[0].Host : null,
+            HostTransfer: MergeHostTransfer(hosts));
     }
 
     public static IEnumerable<ResourceNode> Walk(ResourceNode node)
@@ -99,7 +101,8 @@ public static class ResourceTree
         var id = (disk ? "disk-scope/" : "cpu-scope/") + scope.Host + "/" + scope.Target +
             (scope.Machine == null ? "" : "/" + scope.Machine);
         return new(id, scope.Name!, null, ResourceKind.VirtualMachine, files.Length > 0 ? DiskTotal(files) : default, files,
-            scope.Host, Target: scope.Target, Machine: scope.Machine, HostShare: Sum(files.Select(file => file.HostShare)));
+            scope.Host, Target: scope.Target, Machine: scope.Machine, HostShare: Sum(files.Select(file => file.HostShare)),
+            HostTransfer: MergeHostTransfer(files));
     }
 
     private static ResourceNode CpuHost(PerformanceWindow frame, Func<string, string, bool> includesGuest, bool showLogicalProcessors)
@@ -111,6 +114,7 @@ public static class ResourceTree
         var reading = new ResourceReading(busy, Windows: counters?.Windows, Guests: counters?.Guests,
             Hypervisor: counters?.Hypervisor);
         var children = new List<ResourceNode>();
+        if (CpuProcessTrees.Build(frame, includesGuest) is { } processes) children.Add(processes);
         if (showLogicalProcessors && counters?.Processors is { Length: > 0 } processors)
             children.Add(new(id + "/logical", "Logical processors", "Windows host", ResourceKind.CpuGroup,
                 new(busy), processors.Select(p => new ResourceNode(id + "/processor/" + p.Id,
@@ -162,14 +166,15 @@ public static class ResourceTree
         {
             var bytes = frame.DiskPaths.Totals();
             return new(id, frame.Host, null, ResourceKind.Host, Rate(bytes, frame.DiskPaths.Seconds), [], frame.Host,
-                HostShare: Share(bytes.TotalBytes, bytes.TotalBytes));
+                HostShare: Share(bytes.TotalBytes, bytes.TotalBytes), HostTransfer: Rate(bytes, frame.DiskPaths.Seconds));
         }
 
         var visible = VisibleDisks(sample, includeAll);
         var files = sample.Files.ToLookup(row => row.Number);
-        var diskBytes = visible.ToDictionary(disk => disk.Number, disk => files[disk.Number].Sum(row => row.Totals.TotalBytes));
+        var diskTotals = visible.ToDictionary(disk => disk.Number, disk =>
+            DiskIoMerge.Sum(files[disk.Number].Select(row => row.Totals)));
         // Measure every share against the same Windows trace window, including unattributed traffic.
-        var hostBytes = frame.DiskPaths.Seconds > 0 ? diskBytes.Values.Sum() : 0;
+        var hostBytes = frame.DiskPaths.Seconds > 0 ? diskTotals.Values.Sum(totals => totals.TotalBytes) : 0;
         var virtualFiles = sample.VirtualDisks.ToLookup(file => file.Number);
         var guestWindows = (frame.Guests?.Disks ?? [])
             .SelectMany(window => window.BackingPaths.Select(path => (Path: path, Window: window)))
@@ -178,7 +183,7 @@ public static class ResourceTree
         {
             string diskId = id + "/" + disk.Number;
             var reading = new ResourceReading(disk.Active, disk.ReadMiB, disk.WriteMiB);
-            var diskShare = Share(diskBytes[disk.Number], hostBytes);
+            var diskShare = Share(diskTotals[disk.Number].TotalBytes, hostBytes);
             var virtualDisks = virtualFiles[disk.Number].DistinctBy(file => file.Path, PathComparer);
             var perPath = files[disk.Number].Where(row => row.File.Path.Length > 0).ToLookup(row => row.File.Path, PathComparer);
             ResourceNode Vhdx(VirtualDiskMeasurement file)
@@ -191,13 +196,15 @@ public static class ResourceTree
                 // A single matched device can use the backing file's measured impact. A shared backing
                 // file has no per-device Windows measurement, so the guest rates do not drive the tint.
                 var deviceShare = guestDevices.Length == 1 ? backingShare : null;
+                var backingTransfer = Rate(backingBytes, frame.DiskPaths.Seconds);
                 var devices = guestDevices.Where(guest => includesGuest(frame.Host, guest.Target)).Select(guest =>
                     new ResourceNode(fileId + "/device/" + guest.Target + "/" + guest.Machine + "/" + guest.Device,
                         guest.Device, "Guest device", ResourceKind.GuestDevice,
                         Rate(DiskIoMerge.Sum(guest.Files.Select(row => row.Totals)), guest.Seconds), [],
-                        frame.Host, disk.Number, file.Path, guest.Target, guest.Machine, guest.Device, deviceShare)).ToArray();
+                        frame.Host, disk.Number, file.Path, guest.Target, guest.Machine, guest.Device, deviceShare,
+                        HostTransfer: guestDevices.Length == 1 ? backingTransfer : default)).ToArray();
                 return new(fileId, FileName(file.Path), null, ResourceKind.VirtualDisk, Rate(backingBytes, frame.DiskPaths.Seconds),
-                    devices, frame.Host, disk.Number, file.Path, file.Target, file.Machine, HostShare: backingShare);
+                    devices, frame.Host, disk.Number, file.Path, file.Target, file.Machine, HostShare: backingShare, HostTransfer: backingTransfer);
             }
 
             var backingFiles = virtualDisks.Select(Vhdx).ToArray();
@@ -205,13 +212,14 @@ public static class ResourceTree
                 [.. GroupByMachine(backingFiles, frame.Host, diskId, disk.Number),
                  .. (layout.BusyFolders ? FolderCards(frame, disk, diskId, files[disk.Number], hostBytes, folderView ?? new()) : [])];
             return new ResourceNode(diskId, disk.Mounts.FirstOrDefault() ?? disk.Name, disk.Kind, ResourceKind.Disk,
-                reading, volumeChildren, frame.Host, disk.Number, HostShare: diskShare);
+                reading, volumeChildren, frame.Host, disk.Number, HostShare: diskShare,
+                HostTransfer: Rate(diskTotals[disk.Number], frame.DiskPaths.Seconds));
         }).ToArray();
         ResourceNode[] children = layout.Hierarchy == DiskHierarchy.Environments
             ? [.. WindowsWorkloads(), .. GroupByMachine(disks.SelectMany(disk => disk.Children).ToArray(), frame.Host, id + "/workloads", null)]
             : disks;
         return new(id, frame.Host, null, ResourceKind.Host, DiskTotal(disks), children, frame.Host,
-            HostShare: Share(hostBytes, hostBytes));
+            HostShare: Share(hostBytes, hostBytes), HostTransfer: MergeHostTransfer(disks));
 
         IEnumerable<ResourceNode> WindowsWorkloads()
         {
@@ -219,10 +227,12 @@ public static class ResourceTree
             var hostRate = hostBytes / (1048576 * frame.DiskPaths.Seconds);
             yield return new(id + "/windows", "Windows files", "Host file I/O", ResourceKind.WindowsIo,
                 new(Read: captured.WindowsFiles.Read, Write: captured.WindowsFiles.Write),
-                [], frame.Host, HostShare: Share(captured.WindowsFiles.Total, hostRate));
+                [], frame.Host, HostShare: Share(captured.WindowsFiles.Total, hostRate),
+                HostTransfer: new(Read: captured.WindowsFiles.Read, Write: captured.WindowsFiles.Write));
             yield return new(id + "/unattributed", "Unattributed I/O", null, ResourceKind.UnattributedIo,
                 new(Read: captured.Unattributed.Read, Write: captured.Unattributed.Write),
-                [], frame.Host, HostShare: Share(captured.Unattributed.Total, hostRate));
+                [], frame.Host, HostShare: Share(captured.Unattributed.Total, hostRate),
+                HostTransfer: new(Read: captured.Unattributed.Read, Write: captured.Unattributed.Write));
         }
     }
 
@@ -266,7 +276,7 @@ public static class ResourceTree
                 var id = diskId + "/folder/" + Uri.EscapeDataString(directory.ToUpperInvariant());
                 var name = FileName(directory.TrimEnd('\\', '/'));
                 result.Add(new(id, name, "Folder", ResourceKind.Folder, Rate(group.Totals, frame.DiskPaths.Seconds),
-                    onOpenRoute ? Children(directory) : [], frame.Host, disk.Number, HostShare: share, FolderPath: directory));
+                    onOpenRoute ? Children(directory) : [], frame.Host, disk.Number, HostShare: share, FolderPath: directory, HostTransfer: Rate(group.Totals, frame.DiskPaths.Seconds)));
             }
             return result.ToArray();
         }
@@ -289,7 +299,7 @@ public static class ResourceTree
                     machine.All(file => file.Target == "WSL") ? "WSL distribution" : "Hyper-V virtual machine",
                     ResourceKind.VirtualMachine, DiskTotal(files), files, host, number,
                     Target: files.Select(file => file.Target).OfType<string>().FirstOrDefault() ?? machine.Key, Machine: machine.Key,
-                    HostShare: Sum(files.Select(file => file.HostShare)));
+                    HostShare: Sum(files.Select(file => file.HostShare)), HostTransfer: MergeHostTransfer(files));
             }).Concat(disks.Where(disk => disk.Machine == null)).ToArray();
     }
 
@@ -300,6 +310,9 @@ public static class ResourceTree
 
     public static ResourceReading Rate(FileIoTotals totals, double seconds) => seconds <= 0
         ? default : new(Read: totals.ReadBytes / (1048576 * seconds), Write: totals.WriteBytes / (1048576 * seconds));
+
+    private static ResourceReading MergeHostTransfer(ResourceNode[] nodes) => new(
+        Read: Sum(nodes.Select(node => node.HostTransfer.Read)), Write: Sum(nodes.Select(node => node.HostTransfer.Write)));
 
     private static ResourceReading DiskTotal(ResourceNode[] nodes) =>
         new(nodes.Select(node => node.Reading.Active).Max(), Sum(nodes.Select(node => node.Reading.Read)),

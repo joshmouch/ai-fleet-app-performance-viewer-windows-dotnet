@@ -25,6 +25,7 @@ internal sealed class WindowSources : BackgroundService
         public DateTimeOffset? GuestEnd;
         public string? Status = "Waiting for first sample";
         public bool Loading = true;
+        public string? LocalCollector;
     }
 
     private readonly Source[] sources;
@@ -58,6 +59,11 @@ internal sealed class WindowSources : BackgroundService
 
     public sealed record Snapshot(SourceWindow[] Windows, string Tag);
     private Snapshot? last;
+
+    public string? LocalCollector()
+    {
+        lock (gate) return sources.Select(source => source.LocalCollector).FirstOrDefault(path => path != null);
+    }
 
     public Snapshot Read()
     {
@@ -110,6 +116,12 @@ internal sealed class WindowSources : BackgroundService
                 lock (gate) { source.Status = error.Message; source.Loading = false; }
                 return; // The source watcher will restart the server on the next source edit.
             }
+        }
+        lock (gate)
+        {
+            if (source.Checkout != null || command != null && Path.IsPathFullyQualified(command) &&
+                Path.GetFileName(command).Equals("AI Fleet Cluster Performance Viewer.exe", StringComparison.OrdinalIgnoreCase))
+                source.LocalCollector = command;
         }
         while (!stop.IsCancellationRequested)
         {

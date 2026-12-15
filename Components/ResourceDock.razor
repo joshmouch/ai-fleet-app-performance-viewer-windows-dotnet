@@ -1,0 +1,16 @@
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Web
+
+<div class="resource-dock" @onclick:stopPropagation="true">
+    @if (Resizable)
+    {
+        <button type="button" class="resource-splitter" data-resource-splitter
+            aria-label="Resize the details pane with the pointer or arrow keys"></button>
+    }
+    @ChildContent
+</div>
+
+@code {
+    [Parameter] public bool Resizable { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

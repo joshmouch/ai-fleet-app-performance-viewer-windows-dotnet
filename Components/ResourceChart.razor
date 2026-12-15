@@ -54,8 +54,9 @@
             </tbody>
         </table>
     }
-    @if (MetricsVisible && Breakdown is { } captured)
+    @if (Capture && Breakdown is { } captured)
     {
+        <div class="capture-table">
         <table class="disk-breakdown" aria-label="Captured disk I/O by workload in MiB per second"
             title="Captured host file I/O from the trace. Device counters are measured separately.">
             <thead>
@@ -80,6 +81,7 @@
                 }
             </tbody>
         </table>
+        </div>
     }
     @if (GraphVisible && Plotted.Length > 0)
     {
@@ -113,24 +115,14 @@
     {
         <span class="quiet">No measurements</span>
     }
-    @if (Controls)
-    {
-        <div class="resource-actions" aria-label="Graph and metrics">
-            <button type="button" class="resource-icon" aria-label="@(HideGraph ? "Show graph" : "Hide graph")"
-                title="@(HideGraph ? "Show graph" : "Hide graph")" aria-pressed="@(!HideGraph ? "true" : "false")" @onclick="() => HideGraph = !HideGraph" @onclick:stopPropagation="true">∿</button>
-            @if (HasMetrics)
-            {
-                <button type="button" class="resource-icon" aria-label="@(HideMetrics ? "Show metrics" : "Hide metrics")"
-                    title="@(HideMetrics ? "Show metrics" : "Hide metrics")" aria-pressed="@(!HideMetrics ? "true" : "false")" @onclick="() => HideMetrics = !HideMetrics" @onclick:stopPropagation="true">№</button>
-            }
-        </div>
-    }
+
 </div>
 
 @code {
     [Parameter, EditorRequired] public ResourceNode Node { get; set; } = default!;
     [Parameter] public bool Disk { get; set; }
-    [Parameter] public bool Controls { get; set; }
+    [Parameter] public bool Overview { get; set; }
+    [Parameter] public bool Capture { get; set; }
     [Parameter] public bool Graph { get; set; }
     [Parameter] public bool Metrics { get; set; } = true;
     [Parameter] public bool Stored { get; set; }
@@ -140,10 +132,9 @@
     [Parameter] public IReadOnlyList<ResourcePoint> History { get; set; } = [];
     [Parameter] public ResourceNode[] Parts { get; set; } = [];
 
-    private bool HideGraph, HideMetrics;
-    private bool Compact => !Controls && !Graph;
-    private bool GraphVisible => Controls ? !HideGraph : Graph;
-    private bool MetricsVisible => Controls ? !HideMetrics : Metrics;
+    private bool Compact => !Overview && !Graph;
+    private bool GraphVisible => Graph;
+    private bool MetricsVisible => Metrics;
     private bool ShowAverage => Values != SampleValueMode.Peak;
     private bool ShowPeak => Values != SampleValueMode.Average;
     private sealed record Metric(string Label, string Unit, string Class, Func<ResourceReading, double?> Read, string? Hint = null);
@@ -178,14 +169,13 @@
     [
         new("Attributed host CPU", "%", "read", r => r.Active, "CPU attributed to sampled processes in this WSL distribution.")
     ];
-    private Metric[] AvailableMetrics => Disk ? (Controls ? DiskOverviewMetrics : DiskMetrics) : Node.Kind switch
+    private Metric[] AvailableMetrics => Disk ? (Overview ? DiskOverviewMetrics : DiskMetrics) : Node.Kind switch
     {
         ResourceKind.System or ResourceKind.Host => CpuMetrics,
         ResourceKind.VirtualMachine => VmCpuMetrics,
         ResourceKind.GuestCpuDistribution => DistroCpuMetrics,
         _ => [CpuMetrics[0]]
     };
-    private bool HasMetrics => Current.Length > 0 || Summary.Length > 0 || HostIoShare != null || Breakdown.HasValue;
     private string? HostIoShare => Disk && Node.Kind is not (ResourceKind.System or ResourceKind.Host) && Node.HostShare is double share
         ? FormatShare(share) : null;
     private string ShareLabel => Node.Kind == ResourceKind.GuestDevice ? "Backing I/O" : "Host I/O";
@@ -210,8 +200,9 @@
         ResourceKind.GuestDevice => $"Guest {metric.Label.ToLowerInvariant()}",
         ResourceKind.Disk when metric.Class == "active" => "Active time",
         ResourceKind.Disk or ResourceKind.System or ResourceKind.Host
-            when Disk && Controls && !Stored && metric.Unit != "%" => $"Device {metric.Label.ToLowerInvariant()}",
+            when Disk && Overview && !Stored && metric.Unit != "%" => $"Device {metric.Label.ToLowerInvariant()}",
         ResourceKind.CpuGroup when Node.MeasuredAt.HasValue => "Host CPU",
+        ResourceKind.ProcessTrees or ResourceKind.ProcessTree => "Host CPU",
         _ => metric.Label
     };
     private Metric[] Current = [], Plotted = [];
@@ -242,7 +233,7 @@
     private string Format(Metric metric, double? measured)
     {
         if (measured is not double value || !double.IsFinite(value)) return "—";
-        if (Disk && Controls && metric.Unit != "%") return $"{RoundRate(value):0.##}{metric.Unit}";
+        if (Disk && Overview && metric.Unit != "%") return $"{RoundRate(value):0.##}{metric.Unit}";
         return Disk && value is > 0 and < .005 ? $"<{.01:0.00}{metric.Unit}" : $"{value:0.##}{metric.Unit}";
     }
     private static double? RoundRate(double? rate) => rate is double value ? Math.Round(value, 2) : null;

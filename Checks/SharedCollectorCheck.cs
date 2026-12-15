@@ -26,12 +26,14 @@ internal static class SharedCollectorCheck
         string executable = Path.GetFullPath(viewer);
         string root = Directory.CreateTempSubdirectory().FullName;
         var started = new List<(Process Process, string Stop)>();
+        using var telemetry = new ValidationApiCheck.ClickStackFixture();
         using var observer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         int observerPort = ((IPEndPoint)observer.Client.LocalEndPoint!).Port, port = FreePort();
         try
         {
             var (first, firstLog, firstStop) = Start("owner");
             WaitForViewer(port, first, firstLog);
+            ValidationApiCheck.Run(port);
             int firstCollector = Receive(observer, 3000) ?? throw new Exception("The owner started no collector.");
             var (second, secondLog, _) = Start("contender");
             if (!second.WaitForExit(12_000)) throw new TimeoutException("The contender kept running beside the owner.");
@@ -62,6 +64,12 @@ internal static class SharedCollectorCheck
             start.WorkingDirectory = Path.GetDirectoryName(executable)!;
             start.Environment["ViewerPort"] = port.ToString();
             start.Environment["Logging__EventLog__LogLevel__Default"] = "None";
+            start.Environment["Validation__SettingsFile"] = Path.Combine(root, "appsettings.json");
+            start.Environment["Validation__ClickStack__0__Id"] = "clickstack-fixture";
+            start.Environment["Validation__ClickStack__0__Mode"] = "processes";
+            start.Environment["Validation__ClickStack__0__Name"] = "ClickStack fixture";
+            start.Environment["Validation__ClickStack__0__Environment"] = "fixture/windows";
+            start.Environment["Validation__ClickStack__0__Endpoint"] = telemetry.Endpoint;
             start.Environment["Sources__0__Name"] = "Probe";
             var probe = Self("--probe-collector", observerPort.ToString(), stop);
             start.Environment["Sources__0__Command"] = probe[0];

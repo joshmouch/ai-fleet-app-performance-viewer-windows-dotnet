@@ -1,7 +1,11 @@
+using PerformanceViewer.Validation;
+
 // The live checks, each against a real host; with no arguments the program runs the offline checks below.
 switch (args)
 {
-    case ["--disk-conformance", var viewer]: await WindowsDiskConformance.RunAsync(new Uri(viewer)); return;
+    case ["--disk-conformance", var viewer]: await MetricAcceptance.RunAsync(new Uri(viewer), ["resource-monitor-disk"]); return;
+    case ["--validate", var metricsViewer, .. var providers]: await MetricAcceptance.RunAsync(new Uri(metricsViewer), providers); return;
+    case ["--web-controls", var browserViewer, var output]: await ViewerControlsCheck.RunAsync(new Uri(browserViewer), output); return;
     case ["--shared-collector", var web]: SharedCollectorCheck.Run(web); return;
     case ["--probe-collector", var observerPort, var stop]: SharedCollectorCheck.Probe(int.Parse(observerPort), stop); return;
     case ["--preopen", var stable, var candidate]: WindowsPreopenCheck.Run(stable, candidate); return;
@@ -13,7 +17,7 @@ switch (args)
 
 // Prevent a WMI process query from re-entering a collector refresh, regardless of
 // whether it is reached through CPU, disk attribution, or command-line display.
-var checks = typeof(WindowsDiskConformance).Assembly;
+var checks = typeof(MetricAcceptance).Assembly;
 var collectorSources = checks.GetManifestResourceNames()
     .Where(name => name.StartsWith("CollectorSource/", StringComparison.Ordinal)).ToArray();
 Check(collectorSources.Contains("CollectorSource/CpuProcessSampler.cs"), "collector sources are present");
@@ -25,7 +29,7 @@ foreach (string source in collectorSources)
 }
 if (OperatingSystem.IsWindows())
 {
-    var hostCpu = new HostProcessCpu();
+    using var hostCpu = new WindowsProcessCpu();
     var self = hostCpu.Snapshot.Single(entry => entry.Pid == Environment.ProcessId);
     Check(self.ParentPid > 0 && WindowsProcesses.TryReadCpu(self.Pid, out _, out _),
         "the CPU baseline includes native process and parent identities");
@@ -34,7 +38,7 @@ if (OperatingSystem.IsWindows())
     Check(!string.IsNullOrWhiteSpace(WindowsProcesses.ReadCommandLine(self.Pid, self.Name, started)) &&
           WindowsProcesses.ReadCommandLine(self.Pid, self.Name, started - TimeSpan.TicksPerSecond) == null,
         "native command lines preserve PID creation-time identity");
-    hostCpu.Next(Environment.ProcessorCount);
+    await hostCpu.Sample(Environment.ProcessorCount, TimeSpan.FromMilliseconds(1), CancellationToken.None);
     Check(hostCpu.Snapshot.Any(entry => entry == self), "the next CPU refresh also uses a native process snapshot");
 }
 
@@ -47,6 +51,47 @@ var raw = new Dictionary<FileIoKey, FileIoTotals>
     [backing] = new() { ReadBytes = 1001, WriteBytes = 2003, Reads = 7, Writes = 19 }
 };
 var time = DateTimeOffset.UtcNow;
+var cpuWindow = new PerformanceWindow(PerformanceWindow.CurrentSchema, "PC-LEGION", null, Guid.NewGuid(),
+    1, time, new CpuProcessSample(32, 5, [new(42, "conflux", 3.2)], End: time),
+    new DiskPathWindow(time, 5, -1, null, 0, 0, 0, 0, []), null);
+var lostBaseline = cpuWindow with { Sequence = 10, DiskPaths = cpuWindow.DiskPaths with { EventsLost = 400_000_000 } };
+var sameLoss = lostBaseline with { Sequence = 11 };
+var newLoss = sameLoss with { Sequence = 12, DiskPaths = sameLoss.DiskPaths with { EventsLost = 400_000_007 } };
+Check(WindowsDiskReference.NewTraceLoss(lostBaseline, sameLoss) == 0 &&
+    WindowsDiskReference.NewTraceLoss(sameLoss, newLoss) == 7 &&
+    WindowsDiskReference.NewTraceLoss(newLoss, newLoss with { Capture = Guid.NewGuid() }) == null &&
+    WindowsDiskReference.NewTraceLoss(newLoss, sameLoss) == null,
+    "live disk conformance uses loss inside its window and resets at capture boundaries");
+MetricVerdict Desktop(CpuReferenceBasis basis, double percent, int? pid, DateTimeOffset? start, string host = "PC-LEGION") =>
+    DesktopCpuReference.Compare("desktop-test", new("desktop-test", host, start, time,
+        [new("Reference CPU", basis, percent, pid)]), cpuWindow).Verdict;
+Check(Desktop(CpuReferenceBasis.ProcessTime, 10, 42, time.AddSeconds(-5)) == MetricVerdict.Pass &&
+    Desktop(CpuReferenceBasis.ProcessTime, 14, 42, time.AddSeconds(-5)) == MetricVerdict.Mismatch &&
+    Desktop(CpuReferenceBasis.ProcessTime, 33, 789, time.AddSeconds(-5)) == MetricVerdict.Missing &&
+    Desktop(CpuReferenceBasis.GroupedDisplay, 14, null, time.AddSeconds(-5)) == MetricVerdict.Unmatched,
+    "CPU acceptance detects a shifted value or omitted transient PID and distinguishes an app group");
+Check(Desktop(CpuReferenceBasis.ProcessorUtility, 10, 42, time.AddSeconds(-5)) == MetricVerdict.Unmatched &&
+    Desktop(CpuReferenceBasis.ProcessTime, 10, 42, null) == MetricVerdict.Unmatched &&
+    Desktop(CpuReferenceBasis.ProcessTime, 10, 42, time.AddSeconds(-4)) == MetricVerdict.Unmatched &&
+    Desktop(CpuReferenceBasis.ProcessTime, 10, 42, time.AddSeconds(-5), "WIN-CLUSTER-1") == MetricVerdict.Unmatched &&
+    new MetricReport("desktop-test", null, []).Verdict == MetricVerdict.Unavailable,
+    "a missing source, wrong host, unknown interval and different measure cannot pass");
+var launcher = new CpuProcessIdentity(42, "launcher", 100);
+var idleChild = new CpuProcessIdentity(43, "bridge", 200);
+var worker = new CpuProcessIdentity(44, "worker", 300);
+var reused = new CpuProcessIdentity(42, "unrelated", 400);
+var treeFrame = cpuWindow with { Cpu = cpuWindow.Cpu with
+{
+    Rows = [new(worker.Pid, worker.Process, 3.2, Started: worker.Started), new(reused.Pid, reused.Process, .32, Started: reused.Started)],
+    ProcessParents = [new(worker, idleChild), new(idleChild, launcher)]
+} };
+var processTrees = CpuProcessTrees.Build(treeFrame, (_, _) => false)!;
+var launcherCard = processTrees.Children.Single(card => card.Process == launcher);
+Check(processTrees.Children.Length == 2 && processTrees.Reading.Active == 11 &&
+    launcherCard.Reading.Active == 10 && launcherCard.Children.Single().Process == idleChild &&
+    launcherCard.Children.Single().Children.Single().Process == worker &&
+    processTrees.Children.Single(card => card.Process == reused).Reading.Active == 1,
+    "process scopes roll up a busy descendant through a quiet parent and distinguish reused PIDs");
 var wholeSecond = new DateTimeOffset(time.UtcTicks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, TimeSpan.Zero);
 Check(SampleStatistics.Peak([null, double.NaN, 0]) == 0 && SampleStatistics.Peak([null, double.NaN]) == null,
     "zero is a measured peak and missing data has no peak");
@@ -120,6 +165,18 @@ var diskTree = ResourceTree.Build(true, [measured], (_, _) => true, false);
 var measuredDisk = diskTree.Children.Single();
 var owner = measuredDisk.Children.Single(node => node.Kind == ResourceKind.VirtualMachine);
 var vhdx = owner.Children.Single();
+Check(ResourceCardActivity.Value(measuredDisk, ResourceCardMetric.ReadIo) == (1001 + 53) / (1048576 * 58.5) &&
+    ResourceCardActivity.Value(vhdx, ResourceCardMetric.WriteIo) == 2003 / (1048576 * 58.5) &&
+    ResourceCardActivity.Share(vhdx, diskTree, ResourceCardMetric.ReadIo) is double share &&
+    Math.Abs(share - 1001d / 1054) < 1e-12 &&
+    ResourceCardActivity.Value(vhdx, ResourceCardMetric.ActiveTime) == null,
+    "card ordering uses captured directional bytes, host normalization and unavailable active time");
+var inner = vhdx with { HostTransfer = new(Read: 90, Write: 0) };
+var intermediate = owner with { HostTransfer = new(Read: 30, Write: 0), Children = [inner] };
+var outer = measuredDisk with { HostTransfer = new(Read: 100, Write: 0), Children = [intermediate] };
+Check(ResourceCardActivity.Busiest(outer, ResourceCardMetric.ReadIo, node => node.Children) == 90 &&
+    ResourceCardActivity.Busiest(inner, ResourceCardMetric.ReadIo, node => node.Children) == 90,
+    "busiest descendant recurses through nested cards and uses a leaf’s own reading");
 Check(measuredDisk.Disk == 2 && owner.Kind == ResourceKind.VirtualMachine && owner.Name == "guest-one" &&
     vhdx.BackingPath == backing.Path && vhdx.Type == null, "storage volume contains the owning VM and its VHDX");
 Check(diskTree.Reading is { Active: 46, Read: 8, Write: 12 } && vhdx.Reading.Active == null,

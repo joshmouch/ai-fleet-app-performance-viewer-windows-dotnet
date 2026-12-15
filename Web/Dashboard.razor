@@ -2,7 +2,9 @@
 @implements IAsyncDisposable
 @inject WindowSources Sources
 
-<ResourceViewer Sources="windows" />
+<ResourceViewer Sources="windows">
+    <Validation><ValidationPanel /></Validation>
+</ResourceViewer>
 
 @code {
     private SourceWindow[] windows = [];

@@ -66,13 +66,61 @@ dotnet build Checks/PerformanceViewer.Checks.csproj -c Release
 dotnet Checks/bin/Release/net10.0/PerformanceViewer.Checks.dll --disk-conformance http://127.0.0.1:5217
 ```
 
+The browser controls check is `dotnet run --project Checks -c Release -- --web-controls http://127.0.0.1:5217 <screenshots-directory>`. It covers narrow split panes, capture visibility, card sorting and metric overrides, persisted column sizing, and visible-only validation panes. Set `VIEWER_TEST_BROWSER_EXECUTABLE` for an explicit browser path, or `VIEWER_TEST_BROWSER_CHANNEL` for an installed channel.
+
 The other live checks are modes of the same program: `--shared-collector <published PerformanceViewer.Web executable>` (one loopback
 port admits one collector; CI runs it), `--preopen <stable collector> <candidate collector>` (manifest disk fallback on Windows with files
 opened before capture), `--orbstack-viewer <published Web folder> <MacCollector.dll> <OrbStack machine>` and `--mac-live <checkout>`
 (macOS, see MacCollector/README.md). The browser checks use Playwright's Chromium, or the channel VIEWER_TEST_BROWSER_CHANNEL names.
 
-The disk conformance test opens an in-memory reader for read and write completions from the Windows Kernel-Disk provider that
-Resource Monitor uses. It compares all-disk totals over three matched intervals of at least 60 seconds.
+### Metric provider validation
+
+Toggle **Validation** alongside CPU or Disk. Each provider toggle opens a comparison pane and starts its check. The viewer remembers the selected panes. Closing a pane or turning off Validation cancels its checks. CPU timing typically finishes within 45 seconds of a first sample. The interactive disk check uses one short matched window and allows up to 55 seconds. Successful disk reports refresh at most once every 15 minutes while the pane is open. The command-line disk conformance check still collects three one-minute windows. A trace loss reported by either source applies to the current check.
+
+On Windows, the Source and Package shells each remember their last window position, size, and maximized state.
+
+The Windows collector reads cumulative process times throughout each window and retains exit times for processes it sees. A process that starts and exits between successive reads can escape observation. CPU details show each measured PID and its observed Windows parent name and PID when available. The filter also matches the parent, so a search for `conflux` can surface work in its Node, Codex or PowerShell children. Windows parent IDs are checked against process creation times before attribution.
+
+Open the **Process trees** CPU card to see the busiest Windows process trees. Double-click a card or choose **Scope to this** to see its child cards and PID-level details. A card's CPU includes its descendants, in percent of host capacity. The CPU pane owns this scope. Disk attribution uses separate I/O records.
+
+```powershell
+dotnet run --project Checks -c Release -- --validate http://127.0.0.1:5217 windows-process-timing task-manager-details
+```
+
+The check exits unsuccessfully if a selected provider has no observations, has incompatible observations, or finds missing or mismatched viewer data. Resource Monitor Disk uses the original independent manifest decode and 5% directional check. Windows process timing measures per-PID CPU at a shorter cadence and checks executable totals against the viewer. It reports material omitted PIDs even when the top-level CPU appears plausible.
+
+Task Manager Processes and Details, and Resource Monitor CPU and Average CPU, read open native views through Windows accessibility when those views expose a CPU grid. These readings carry a capture timestamp. A displayed number without an authoritative interval and measurement basis is shown as **Incomparable**. The provider also reads timestamped evidence from `Validation:CaptureDirectory` (the viewer's local app-data Validation directory by default), using the provider ID as the JSON filename. A record uses the following shape.
+
+```json
+{
+  "provider": "task-manager-details",
+  "host": "PC-LEGION",
+  "start": "2026-11-29T19:49:04.732Z",
+  "end": "2026-11-29T19:49:09.785Z",
+  "rows": [{"label":"conflux.exe","basis":"ProcessTime","cpuPercent":10,"pid":42}]
+}
+```
+
+Use `Display` or `ProcessorUtility` for display values whose meaning differs from per-PID processor time. `GroupedDisplay` requires a corresponding group in the viewer. A verified measurement interval is required for an acceptance verdict. The screen capture result always identifies when an interval is unavailable.
+
+ClickStack is optional. Put `Validation:ClickStack` under the viewer’s per-user `%LOCALAPPDATA%/AIFleetPerformanceViewerShell/Validation/appsettings.json`, or use launch configuration. Configure entries with an authenticated ClickHouse read endpoint, an exact AI Fleet environment, and `Mode` of `host` or `processes`. Built-in IDs are `clickstack-host` and `clickstack-processes`. Additional IDs can use `Executables` to limit a process rollup. For example, a PC Legion Conflux provider can use:
+
+```json
+{
+  "Id": "clickstack-legion-conflux",
+  "Name": "ClickStack - PC Legion Conflux",
+  "Mode": "processes",
+  "Environment": "pc-legion/windows",
+  "Executables": ["conflux.exe"],
+  "Endpoint": "https://clickhouse.example/",
+  "User": "viewer",
+  "PasswordEnvironment": "VIEWER_CLICKHOUSE_PASSWORD"
+}
+```
+
+The host series reads `system.cpu.utilization` and removes idle time. A process series sums `process.cpu.utilization` by PID and process birth, keeping the selected executable population. `LookbackMinutes` defaults to 60 and bounds the search for the latest two captures. The checks keep both rollups distinct and require compatible timestamps before comparing them.
+
+The disk conformance provider independently decodes the Windows Kernel-Disk manifest that Resource Monitor uses. It compares all-disk totals over three matched intervals of at least 60 seconds.
 It permits a 5% difference in combined bytes and reports the read and write differences separately. The
 reference bounds account for the 100 ms buckets at the start and end of each interval. It also requires exact
 read bytes, write bytes, reads and writes across the host and per-disk data, the attributed rows, and the

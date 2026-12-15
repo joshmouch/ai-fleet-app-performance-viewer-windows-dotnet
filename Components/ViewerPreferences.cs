@@ -8,6 +8,7 @@ public sealed class ViewerPreferences
 {
     public bool ShowCpu { get; set; } = true;
     public bool ShowDisk { get; set; }
+    public bool ShowValidation { get; set; }
     public bool ShowLogicalProcessors { get; set; }
     public DiskCardLayout DiskLayout { get; set; } = new();
     public string Host { get; set; } = "";
@@ -19,6 +20,9 @@ public sealed class ViewerPreferences
     public double MinDiskActivity { get; set; } = DiskActivity.DefaultActiveCutoff;
     public double MinRate { get; set; } = DiskActivity.DefaultTransferCutoff;
     public double MinFolderPercent { get; set; } = DiskActivity.DefaultFolderCutoff;
+    public ResourceCardOrder CardOrder { get; set; } = ResourceCardOrder.Activity;
+    public ResourceCardMetric CpuCardMetric { get; set; } = ResourceCardMetric.HostCpu;
+    public ResourceCardMetric DiskCardMetric { get; set; } = ResourceCardMetric.HostIoShare;
     public int MaxCards { get; set; } = 12;
     public int MaxRows { get; set; } = 20;
     public int? Band { get; set; } = 10;

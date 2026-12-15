@@ -9,6 +9,7 @@
   <ItemGroup>
     <EmbeddedResource Include="$(GuestSamplerPythonRoot)/GuestDiskIo.py" LogicalName="GuestDiskIo.py" />
     <ProjectReference Include="../Components/PerformanceViewer.Components.csproj" />
+    <ProjectReference Include="../Validation/PerformanceViewer.Validation.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(ViewerSourceCheckout)' != ''">
     <Watch Include="../*.cs;../PerformanceViewer.csproj;$(GuestSamplerPythonRoot)/GuestDiskIo.py" />

@@ -19,9 +19,9 @@
                             @onclick="Select" @onclick:stopPropagation="true">@Node.Name</button>
                     }
                 </div>
-                @if (OverviewContext is string context)
+                @if (Node.Kind == ResourceKind.ProcessTree && Node.Type is string pidLabel)
                 {
-                    <span class="overview-context" title="@OverviewContextHint">@context</span>
+                    <span class="resource-owner">@pidLabel</span>
                 }
                 @if (Node.Kind == ResourceKind.VirtualDisk && Node.Type is string owner)
                 {
@@ -29,14 +29,36 @@
                 }
                 @if (Overview)
                 {
-                    <button type="button" class="resource-icon scope-action" aria-label="Details pane"
-                        aria-pressed="@(PaneOpen ? "true" : "false")" title="@(PaneOpen ? "Hide details pane" : "Show details pane")"
-                        @ref="detailsToggle" @onclick="TogglePane" @onclick:stopPropagation="true">≡</button>
+                    <div class="overview-actions" role="group" aria-label="Overview display">
+                        <button type="button" class="resource-icon" aria-label="Cycle card sort order"
+                            title="@OrderDescription" @onclick="ChangeCardOrder" @onclick:stopPropagation="true">@OrderIcon</button>
+                        <button type="button" class="resource-icon" aria-label="Details pane"
+                            aria-pressed="@(PaneOpen ? "true" : "false")" title="@(PaneOpen ? "Hide details pane" : "Show details pane")"
+                            @ref="detailsToggle" @onclick="TogglePane" @onclick:stopPropagation="true">≡</button>
+                        <button type="button" class="resource-icon" aria-label="@(overviewGraph ? "Hide graph" : "Show graph")"
+                            title="@(overviewGraph ? "Hide graph" : "Show graph")" aria-pressed="@(overviewGraph ? "true" : "false")"
+                            @onclick="() => overviewGraph = !overviewGraph" @onclick:stopPropagation="true">∿</button>
+                        <button type="button" class="resource-icon" aria-label="@(overviewMetrics ? "Hide metrics" : "Show metrics")"
+                            title="@(overviewMetrics ? "Hide metrics" : "Show metrics")" aria-pressed="@(overviewMetrics ? "true" : "false")"
+                            @onclick="() => overviewMetrics = !overviewMetrics" @onclick:stopPropagation="true">№</button>
+                        @if (Disk && Breakdown.HasValue)
+                        {
+                            <button type="button" class="resource-icon" aria-label="Latest capture" title="@(latestCapture ? "Hide latest capture" : "Show latest capture")"
+                                aria-pressed="@(latestCapture ? "true" : "false")"
+                                @onclick="() => latestCapture = !latestCapture" @onclick:stopPropagation="true">▤</button>
+                        }
+                    </div>
                 }
             </div>
-            @if (Overview || GraphOpen || MetricsVisible && (!Disk || Node.HostShare > 0 || DiskActivity.HasActivity(ChartNode.Reading)))
+                @if (OverviewContext is string context)
+                {
+                    <span class="overview-context" title="@OverviewContextHint">@context</span>
+                }
+            @if (Overview ? overviewGraph || overviewMetrics || latestCapture && Breakdown.HasValue
+                : GraphOpen || MetricsVisible && (!Disk || Node.HostShare > 0 || DiskActivity.HasActivity(ChartNode.Reading)))
             {
-                <ResourceChart Node="ChartNode" Disk="Disk" Controls="Overview" Graph="GraphOpen" Metrics="MetricsVisible" Stored="Stored"
+                <ResourceChart Node="ChartNode" Disk="Disk" Overview="Overview" Graph="@(Overview ? overviewGraph : GraphOpen)" Metrics="@(Overview ? overviewMetrics : MetricsVisible)"
+                    Capture="@(Overview && latestCapture)" Stored="Stored"
                     Breakdown="Breakdown" BreakdownParts="BreakdownParts" Values="Values" Parts="ReadParts(Node.Id)"
                     History="@(Overview || GraphOpen ? ReadHistory(Node.Id) : [])" />
             }
@@ -45,6 +67,13 @@
         {
             <div class="resource-card-actions" role="group" aria-label="@($"Actions for {Node.Name}")" @onclick:stopPropagation="true"
                 @ondblclick:stopPropagation="true">
+                <select class="resource-icon card-metric-picker" aria-label="@($"Activity metric for {Node.Name}")"
+                    title="Activity metric for this card and sorting its children" value="@ReadCardMetric(Node.Id)?.ToString()"
+                    @onchange="SetMetric">
+                    <option value="">Default</option>
+                    @foreach (var metric in ResourceCardActivity.Metrics(Disk))
+                    { <option value="@metric">@ResourceCardActivity.Label(metric)</option> }
+                </select>
                 <button type="button" class="resource-icon" aria-label="Graph" title="Graph"
                     aria-pressed="@(GraphOpen ? "true" : "false")" @onclick="() => graph = !graph">∿</button>
                 <button type="button" class="resource-icon" aria-label="Metrics" title="Metrics"
@@ -67,7 +96,8 @@
             {
                 <ResourceCard @key="child.Node.Id" Node="child.Node" Disk="Disk" SelectedId="@SelectedId" VisibleChildren="VisibleChildren"
                     ReadHistory="ReadHistory" ReadParts="ReadParts" ReadDetails="ReadDetails" BandPercent="BandPercent" Selection="Selection" Scope="Scope"
-                    CardReading="child.Reading" SortChanged="SortChanged" Values="Values" />
+                    CardReading="child.Reading" SortChanged="SortChanged" Values="Values" ActivityShare="ActivityShare"
+                    ReadCardMetric="ReadCardMetric" ChangeCardMetric="ChangeCardMetric" />
             }
         </div>
     }
@@ -77,15 +107,10 @@
     }
     @if (Overview && PaneOpen)
     {
-        <div class="resource-dock" @onclick:stopPropagation="true">
-            @if (Children.Length > 0)
-            {
-                <button type="button" class="resource-splitter" data-resource-splitter
-                    aria-label="Resize the details pane with the pointer or arrow keys"></button>
-            }
+        <ResourceDock Resizable="@(Children.Length > 0)">
             <ResourceDetails Node="Node" Read="ReadDetails" Disk="Disk" BandPercent="BandPercent" Close="CloseFromPane"
                 SortChanged="SortChanged" Values="Values" />
-        </div>
+        </ResourceDock>
     }
 </article>
 
@@ -114,12 +139,28 @@
     [Parameter] public int BandPercent { get; set; }
     [Parameter] public EventCallback<string> SortChanged { get; set; }
     [Parameter] public ResourceReading? CardReading { get; set; }
+    [Parameter] public ResourceCardOrder CardOrder { get; set; }
+    [Parameter] public EventCallback ChangeCardOrder { get; set; }
+    [Parameter, EditorRequired] public Func<ResourceNode, double?> ActivityShare { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<string, ResourceCardMetric?> ReadCardMetric { get; set; } = default!;
+    [Parameter] public EventCallback<(string Id, ResourceCardMetric? Metric)> ChangeCardMetric { get; set; }
+    private string OrderDescription => CardOrder switch
+    {
+        ResourceCardOrder.Name => "Card order: Name. Switch to highest card activity.",
+        ResourceCardOrder.Activity => "Card order: Highest card activity. Switch to busiest descendant.",
+        _ => "Card order: Busiest descendant. Switch to name."
+    };
+    private string OrderIcon => CardOrder switch { ResourceCardOrder.Name => "A↓", ResourceCardOrder.Activity => "↓", _ => "↳" };
+    private Task SetMetric(ChangeEventArgs args) => ChangeCardMetric.InvokeAsync((Node.Id,
+        Enum.TryParse<ResourceCardMetric>(args.Value?.ToString(), out var metric) ? metric : null));
+
     private ElementReference detailsToggle;
     private ResourceCardEntry[] Children = [];
     private bool graph, details, metrics = true;
+    private bool overviewGraph = true, overviewMetrics = true, latestCapture;
     protected override void OnParametersSet()
     {
-        Children = VisibleChildren(Node);
+        Children = !Overview && Node.Kind is (ResourceKind.ProcessTrees or ResourceKind.ProcessTree) ? [] : VisibleChildren(Node);
         if (Selected) return;
         graph = details = false;
         metrics = true;
@@ -140,5 +181,5 @@
     }
     private Task Clear() => Selection.InvokeAsync(null);
     // Give small host shares some contrast without scaling each branch to its hottest child.
-    private string Fill => FormattableString.Invariant($"--resource-heat:{58 * Math.Sqrt(Math.Clamp(Node.HostShare ?? 0, 0, 1)):0.##}%");
+    private string? Fill => Overview ? null : FormattableString.Invariant($"--resource-heat:{58 * Math.Sqrt(Math.Clamp(ActivityShare(Node) ?? 0, 0, 1)):0.##}%");
 }

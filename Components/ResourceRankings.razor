@@ -1,0 +1,165 @@
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.JSInterop
+@inject IJSRuntime Browser
+
+<div class="ranking-columns-bar">
+    <details>
+        <summary title="Show or hide columns">Columns</summary>
+        <div class="ranking-columns-menu">
+            @foreach (var column in AllColumns)
+            {
+                var shown = Visible(column.Key);
+                <label @key="column.Key"><input type="checkbox" checked="@shown"
+                    disabled="@(shown && VisibleCount <= 1)" @onchange="() => ToggleColumn(column.Key)" /> @column.Label</label>
+            }
+            <button type="button" @onclick="ResetColumns">Reset columns</button>
+        </div>
+    </details>
+</div>
+<div class="scroll" tabindex="0" role="region" aria-label="@Label" data-ranking-layout="@LayoutKey" @ref="surface">
+    <table aria-label="@Label" class="@(Paths ? "resource-path-rankings" : null)">
+        <thead><tr>
+            @foreach (var column in Labels.Where(column => Visible(column.Key)))
+            {
+                <th scope="col" data-copy-label="@column.Label" data-column="@column.Key" style="@ColumnWidth(column.Key)">
+                    @column.Label
+                    <button type="button" class="column-resize" data-column-resize aria-label="@($"Resize {column.Label}")"
+                        title="Drag or use the left and right arrow keys"></button>
+                </th>
+            }
+            @foreach (var column in Columns.Where(column => Visible(column.Key)))
+            {
+                bool sorted = Data.SortedBy == column.Key;
+                <th scope="col" class="num" data-copy-label="@column.Label" data-column="@column.Key" style="@ColumnWidth(column.Key)"
+                    aria-sort="@(sorted ? "descending" : null)" title="@column.Hint">
+                    @if (column.Metric.Sortable)
+                    {
+                        <button type="button" class="detail-sort" @onclick="() => SortChanged.InvokeAsync(column.Key)">
+                            @column.Label @if (sorted) { <span aria-hidden="true">▼</span> }
+                        </button>
+                    }
+                    else { @column.Label }
+                    <button type="button" class="column-resize" data-column-resize aria-label="@($"Resize {column.Label}")"
+                        title="Drag or use the left and right arrow keys"></button>
+                </th>
+            }
+        </tr></thead>
+        <tbody>
+        @foreach (var group in Data.Bands(BandPercent))
+        {
+            @if (group.Start is int start)
+            {
+                <tr class="resource-band" title="The range shows where these rows start in the running total. The actual share is the sum of these rows divided by the scope total.">
+                    @if (VisibleLabels > 0)
+                    {
+                    <th colspan="@VisibleLabels" scope="row">
+                        @start–@(Math.Min(100, start + BandPercent))% start · @ResourceDetailTable.FormatShare(group.Weight / Data.TotalWeight) actual
+                    </th>
+                    }
+                    else
+                    {
+                        <th colspan="@VisibleCount" scope="row">@start–@(Math.Min(100, start + BandPercent))% start · @ResourceDetailTable.FormatShare(group.Weight / Data.TotalWeight) actual</th>
+                    }
+                    @foreach (var column in Columns.Where(column => VisibleLabels > 0 && Visible(column.Key)))
+                    { <td class="num">@(column.Peak ? "—" : column.Metric.Display(column.Metric.Subtotal(group.Rows, column.Index)))</td> }
+                </tr>
+            }
+            @foreach (var row in group.Rows)
+            {
+                var fullPath = Paths && row.Labels[2].Length > 0 ? row.Labels[2] + row.Labels[1] : null;
+                <tr data-copy-row="" title="@row.Hint" tabindex="@(fullPath == null || !Visible("text-1") ? "0" : null)">
+                    @foreach (var column in Labels.Where(column => Visible(column.Key)))
+                    {
+                        var label = row.Labels[column.Index];
+                        <td class="resource-cell" title="@label" data-column="@column.Key" style="@ColumnWidth(column.Key)">
+                            @if (column.Index == 1 && fullPath != null)
+                            {
+                                <button type="button" class="file-path-button" data-full-path="@fullPath"
+                                    aria-label="@($"Show full path for {label}")" aria-haspopup="dialog">@label</button>
+                            }
+                            else { @label }
+                        </td>
+                    }
+                    @foreach (var column in Columns.Where(column => Visible(column.Key)))
+                    { <td class="num" data-column="@column.Key" style="@ColumnWidth(column.Key)">@(column.Peak ? column.Metric.Display(row.Peaks?[column.Index]) : row.DisplayValues?[column.Index] ?? column.Metric.Display(row.Values[column.Index]))</td> }
+                </tr>
+            }
+        }
+        </tbody>
+    </table>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ResourceDetailTable Data { get; set; } = default!;
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter] public int BandPercent { get; set; }
+    [Parameter] public SampleValueMode? Values { get; set; }
+    [Parameter] public EventCallback<string> SortChanged { get; set; }
+    private bool Paths => Data.Paths;
+    [Parameter, EditorRequired] public string LayoutKey { get; set; } = "";
+    private const string ColumnKey = "ai-fleet-performance-viewer.columns.";
+    private HashSet<string> hidden = new(StringComparer.Ordinal);
+    private ElementReference surface;
+    private (string Key, string Label, int Index)[] Labels => Data.LabelColumns
+        .Select((label, index) => ($"text-{index}", label, index)).ToArray();
+    private IEnumerable<(string Key, string Label)> AllColumns =>
+        Labels.Select(column => (column.Key, column.Label)).Concat(Columns.Select(column => (column.Key, column.Label)));
+    private int VisibleLabels => Labels.Count(column => Visible(column.Key));
+    private int VisibleCount => AllColumns.Count(column => Visible(column.Key));
+    private bool Visible(string key) => !hidden.Contains(key) ||
+        key == "text-0" && AllColumns.All(column => hidden.Contains(column.Key));
+    private static string ColumnWidth(string key) => $"--column-width:var(--ranking-column-{key});";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            var json = await Browser.InvokeAsync<string?>("localStorage.getItem", ColumnKey + LayoutKey + ".hidden");
+            if (json != null) hidden = System.Text.Json.JsonSerializer.Deserialize<HashSet<string>>(json) ?? [];
+            await Browser.InvokeVoidAsync("loadRankingWidths", surface);
+            StateHasChanged();
+        }
+        catch (Exception error) when (error is JSException or System.Text.Json.JsonException) { }
+    }
+
+    private async Task ToggleColumn(string key)
+    {
+        if (Visible(key) && VisibleCount > 1) hidden.Add(key);
+        else hidden.Remove(key);
+        await SaveColumns();
+    }
+
+    private async Task ResetColumns()
+    {
+        hidden.Clear();
+        await SaveColumns();
+        try { await Browser.InvokeVoidAsync("resetRankingWidths", surface); }
+        catch (JSException) { }
+    }
+
+    private async Task SaveColumns()
+    {
+        try { await Browser.InvokeVoidAsync("localStorage.setItem", ColumnKey + LayoutKey + ".hidden",
+            System.Text.Json.JsonSerializer.Serialize(hidden)); }
+        catch (JSException) { }
+    }
+    private DetailColumn[] Columns = [];
+    private sealed record DetailColumn(ResourceDetailMetric Metric, int Index, bool Peak, bool IsWindow)
+    {
+        public string Key => Peak ? Metric.Key + "-peak" : Metric.Key;
+        public string Label => Peak ? "Peak " + Metric.Label : IsWindow && Metric.Format == "N2" ? "Avg " + Metric.Label : Metric.Label;
+        public string? Hint => Peak ? "Highest value in one observation within this measurement window." : Metric.Hint;
+    }
+
+    protected override void OnParametersSet()
+    {
+        Columns = Data.Metrics.SelectMany((metric, index) => Values switch
+        {
+            null or SampleValueMode.Average => new[] { new DetailColumn(metric, index, false, Values.HasValue) },
+            SampleValueMode.Peak => [new DetailColumn(metric, index, true, true)],
+            _ => [new DetailColumn(metric, index, false, Values.HasValue), new DetailColumn(metric, index, true, true)]
+        }).ToArray();
+    }
+}

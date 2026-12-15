@@ -111,11 +111,11 @@ internal static class CpuProcessSampler
         IReadOnlyList<WindowsProcesses.Entry> snapshot = null, Task<CpuProcessSample> hostSample = null,
         TimeSpan? interval = null)
     {
+        using var ownedHost = hostSample == null ? new WindowsProcessCpu() : null;
         if (hostSample == null)
         {
-            var hostCounters = new HostProcessCpu();
-            snapshot = hostCounters.Snapshot;
-            hostSample = ReadHost(cancellation, interval, hostCounters);
+            snapshot = ownedHost.Snapshot;
+            hostSample = ReadHost(cancellation, interval, ownedHost);
         }
         var hostTask = hostSample;
         var hypervisorTask = Task.Run(() => ReadGuestBudgets(targets, interval ?? TimeSpan.FromSeconds(1), cancellation), cancellation);
@@ -340,10 +340,10 @@ internal static class CpuProcessSampler
     }
 
     public static async Task<CpuProcessSample> ReadHost(CancellationToken cancellation, TimeSpan? interval = null,
-        HostProcessCpu host = null)
+        WindowsProcessCpu host = null)
     {
-        host ??= new HostProcessCpu();
-        await Task.Delay(interval ?? TimeSpan.FromSeconds(1), cancellation).ConfigureAwait(false);
-        return host.Next(LogicalProcessors.Value);
+        using var local = host == null ? new WindowsProcessCpu() : null;
+        return await (host ?? local).Sample(LogicalProcessors.Value,
+            interval ?? TimeSpan.FromSeconds(1), cancellation).ConfigureAwait(false);
     }
 }
