@@ -4,7 +4,38 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- UI Automation (UIAutomationClient) for the install's taskbar pin. -->
+    <UseWPF>true</UseWPF>
     <Version>1.0.1</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Platforms/Windows/ViewerWindowsIdentity.cs" Link="ViewerWindowsIdentity.cs" />
+    <!-- UseWPF drops System.IO from the implicit usings (WPF's own Path type); the launcher reads and writes files. -->
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <!--
+    The Windows viewer bundle, PerformanceViewer-<version>-win-x64.zip in ViewerPackageOutput: the collector, web host, native shell
+    and launcher, each published into its own folder of one stage, then zipped. `install` (ViewerInstall.cs) takes the ZIP.
+      dotnet msbuild Native/Launcher/PerformanceViewer.Launcher.csproj -t:ViewerPackage -p:ViewerVersion=1.2.3 -p:ViewerPackageOutput=<folder>
+  -->
+  <Target Name="ViewerPackage">
+    <Error Condition="'$(ViewerPackageOutput)' == '' or !$([System.Text.RegularExpressions.Regex]::IsMatch('$(ViewerVersion)', '^\d+\.\d+\.\d+(?:[-.][A-Za-z0-9.-]+)?$'))"
+           Text="ViewerPackage needs ViewerPackageOutput and a semantic ViewerVersion." />
+    <PropertyGroup>
+      <ViewerCheckout>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../..'))</ViewerCheckout>
+      <ViewerOutput>$([System.IO.Path]::GetFullPath('$(ViewerPackageOutput)'))</ViewerOutput>
+      <ViewerStage>$(ViewerOutput)/viewer-$(ViewerVersion)-$([System.Guid]::NewGuid().ToString('N').Substring(0, 8))</ViewerStage>
+      <ViewerBundle>$(ViewerOutput)/PerformanceViewer-$(ViewerVersion)-win-x64.zip</ViewerBundle>
+      <ViewerPublish>dotnet publish -c Release --nologo -m:1 -nodeReuse:false -p:UseSharedCompilation=false</ViewerPublish>
+    </PropertyGroup>
+    <Error Condition="Exists('$(ViewerBundle)')" Text="A package already exists at $(ViewerBundle)." />
+    <Exec Command="$(ViewerPublish) &quot;$(ViewerCheckout)/PerformanceViewer.csproj&quot; -o &quot;$(ViewerStage)/Collector&quot; -p:Version=$(ViewerVersion)" />
+    <Exec Command="$(ViewerPublish) &quot;$(ViewerCheckout)/Web/PerformanceViewer.Web.csproj&quot; -o &quot;$(ViewerStage)/Server&quot; -p:Version=$(ViewerVersion)" />
+    <Exec Command="$(ViewerPublish) &quot;$(ViewerCheckout)/Native/PerformanceViewer.Native.csproj&quot; -o &quot;$(ViewerStage)/Shell&quot; -r win-x64 -p:WindowsAppSDKSelfContained=true" />
+    <Exec Command="$(ViewerPublish) &quot;$(MSBuildThisFileFullPath)&quot; -o &quot;$(ViewerStage)/Launcher&quot; -r win-x64 --self-contained false -p:PublishSingleFile=true" />
+    <ZipDirectory SourceDirectory="$(ViewerStage)" DestinationFile="$(ViewerBundle)" />
+    <Message Importance="high" Text="$(ViewerBundle)" />
+  </Target>
 </Project>

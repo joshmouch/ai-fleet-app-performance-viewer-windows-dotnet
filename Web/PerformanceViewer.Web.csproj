@@ -3,13 +3,15 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- GuestDiskIo.py is ai-fleet-guest-sampler-python's, embedded from its checkout (the sibling by default). -->
+    <GuestSamplerPythonRoot Condition="'$(GuestSamplerPythonRoot)' == ''">$(MSBuildThisFileDirectory)../../ai-fleet-guest-sampler-python</GuestSamplerPythonRoot>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../GuestDiskIo.py" LogicalName="GuestDiskIo.py" />
+    <EmbeddedResource Include="$(GuestSamplerPythonRoot)/GuestDiskIo.py" LogicalName="GuestDiskIo.py" />
     <ProjectReference Include="../Components/PerformanceViewer.Components.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(ViewerSourceCheckout)' != ''">
-    <Watch Include="../*.cs;../*.py;../*.sh;../PerformanceViewer.csproj" />
+    <Watch Include="../*.cs;../PerformanceViewer.csproj;$(GuestSamplerPythonRoot)/GuestDiskIo.py" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Native/ViewerStartupProtocol.cs" Link="ViewerStartupProtocol.cs" />

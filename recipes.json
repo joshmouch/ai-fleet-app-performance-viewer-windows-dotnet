@@ -7,20 +7,24 @@
   "buildOutcomes": {
     "host-package-windows-x64": {
       "kind": "package",
+      "output": {
+        "format": "npm",
+        "hostPackage": {
+          "package": "@joshmouch/ai-fleet-app-performance-viewer-windows-dotnet",
+          "description": "The AI Fleet performance viewer (ai-fleet-app-performance-viewer-windows-dotnet.exe), a Windows desktop app, framework-dependent on the .NET 10 desktop runtime, from the cluster Verdaccio as @joshmouch/ai-fleet-app-performance-viewer-windows-dotnet.",
+          "scoop": {
+            "bin": "ai-fleet-app-performance-viewer-windows-dotnet.exe"
+          }
+        }
+      },
       "dockerfile": {
         "path": "Dockerfile",
         "stage": "package"
       },
-      "output": {
-        "format": "npm",
-        "hostPackage": {
-          "package": "@joshmouch/ai-fleet-app-performance-viewer-windows",
-          "description": "The AI Fleet performance viewer (ai-fleet-app-performance-viewer-windows.exe), a Windows desktop app, framework-dependent on the .NET 10 desktop runtime, from the cluster Verdaccio as @joshmouch/ai-fleet-app-performance-viewer-windows.",
-          "scoop": {
-            "bin": "ai-fleet-app-performance-viewer-windows.exe"
-          }
-        }
-      }
+      "with": [
+        "joshmouch/ai-fleet-guest-sampler-python=/samplers/python#GuestDiskIo.py",
+        "joshmouch/ai-fleet-guest-sampler-shell=/samplers/shell#GuestCpu.sh,GuestCommands.sh"
+      ]
     }
   },
   "release": {

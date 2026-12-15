@@ -12,12 +12,29 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      # The embedded guest samplers are sibling repositories (README "Configuration"); the build reads them from these checkouts.
+      # Each is private and read through its own read-only deploy key (the default token reaches only this repository).
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: joshmouch/ai-fleet-guest-sampler-python
+          path: samplers/python
+          ssh-key: ${{ secrets.GUEST_SAMPLER_PYTHON_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: joshmouch/ai-fleet-guest-sampler-shell
+          path: samplers/shell
+          ssh-key: ${{ secrets.GUEST_SAMPLER_SHELL_DEPLOY_KEY }}
+          persist-credentials: false
+      - run: |
+          echo "GuestSamplerPythonRoot=$env:GITHUB_WORKSPACE/samplers/python" >> $env:GITHUB_ENV
+          echo "GuestSamplerShellRoot=$env:GITHUB_WORKSPACE/samplers/shell" >> $env:GITHUB_ENV
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: '10.0.x'
       - run: dotnet run --project Checks/PerformanceViewer.Checks.csproj -c Release
       - run: dotnet publish PerformanceViewer.csproj -c Release
       - run: dotnet publish Web/PerformanceViewer.Web.csproj -c Release
-      - run: python Checks/web_shared_collector.py Web/bin/Release/net10.0/publish/PerformanceViewer.Web.exe
+      - run: dotnet run --project Checks/PerformanceViewer.Checks.csproj -c Release -- --shared-collector Web/bin/Release/net10.0/publish/PerformanceViewer.Web.exe
       - run: dotnet workload install maui-windows
       - run: dotnet build Native/PerformanceViewer.Native.csproj -c Release
