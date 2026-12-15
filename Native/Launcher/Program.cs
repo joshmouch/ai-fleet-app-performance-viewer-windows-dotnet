@@ -6,6 +6,11 @@ using System.Text.Json;
 
 try
 {
+    if (args is ["install", .. var options])
+    {
+        ViewerInstall.OnSta(() => ViewerInstall.Run(options));
+        return 0;
+    }
     var (mode, preview) = args switch
     {
         ["Source"] => ("Source", false),

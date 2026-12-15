@@ -13,7 +13,11 @@ COPY --link PerformanceViewer.csproj ./
 COPY --link Core/PerformanceViewer.Core.csproj Core/
 RUN --mount=type=cache,target=/cache/nuget/packages,sharing=shared dotnet restore PerformanceViewer.csproj -p:EnableWindowsTargeting=true
 COPY --link . .
-RUN --mount=type=cache,target=/cache/nuget/packages,sharing=shared dotnet publish PerformanceViewer.csproj -c Release --no-restore -p:EnableWindowsTargeting=true -o /out \
+# The guest samplers the executable embeds are their own repositories, this outcome's `with` inputs (recipes.json).
+COPY --link --from=with-ai-fleet-guest-sampler-python GuestDiskIo.py /samplers/python/
+COPY --link --from=with-ai-fleet-guest-sampler-shell GuestCpu.sh GuestCommands.sh /samplers/shell/
+RUN --mount=type=cache,target=/cache/nuget/packages,sharing=shared dotnet publish PerformanceViewer.csproj -c Release --no-restore -p:EnableWindowsTargeting=true \
+      -p:GuestSamplerPythonRoot=/samplers/python -p:GuestSamplerShellRoot=/samplers/shell -o /out \
  && mkdir /pkg && cp "/out/AI Fleet Cluster Performance Viewer.exe" /pkg/ai-fleet-app-performance-viewer-windows-dotnet.exe \
  && printf '{"name":"@joshmouch/ai-fleet-app-performance-viewer-windows-dotnet","version":"%s","description":"The AI Fleet performance viewer, a Windows desktop app","license":"MIT","os":["win32"],"files":["*.exe","LICENSE"]}\n' \
       "$(dotnet msbuild PerformanceViewer.csproj -nologo -getProperty:Version)" > /pkg/package.json \

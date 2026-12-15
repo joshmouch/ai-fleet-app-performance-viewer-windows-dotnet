@@ -17,6 +17,10 @@
     <Version>1.0.8</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <AssemblyName>AI Fleet Cluster Performance Viewer</AssemblyName>
+    <!-- The guest samplers are their own repositories (Python: GuestDiskIo.py; POSIX sh: GuestCpu.sh, GuestCommands.sh), embedded from
+         their checkouts: the siblings by default, the package image's `with` inputs there (Dockerfile). -->
+    <GuestSamplerPythonRoot Condition="'$(GuestSamplerPythonRoot)' == ''">$(MSBuildThisFileDirectory)../ai-fleet-guest-sampler-python</GuestSamplerPythonRoot>
+    <GuestSamplerShellRoot Condition="'$(GuestSamplerShellRoot)' == ''">$(MSBuildThisFileDirectory)../ai-fleet-guest-sampler-shell</GuestSamplerShellRoot>
   </PropertyGroup>
   <ItemGroup>
     <!-- Supplies System.Windows.Automation and its Provider types for BandAutomation and AutomationInteropProvider in
@@ -36,9 +40,9 @@
     <Compile Include="RankedTable.cs" />
     <Compile Include="ProcessCommands.cs" />
     <Compile Include="CpuProcessSampler.cs" />
-    <EmbeddedResource Include="GuestDiskIo.py" LogicalName="GuestDiskIo.py" />
-    <EmbeddedResource Include="GuestCpu.sh" LogicalName="GuestCpu.sh" />
-    <EmbeddedResource Include="GuestCommands.sh" LogicalName="GuestCommands.sh" />
+    <EmbeddedResource Include="$(GuestSamplerPythonRoot)/GuestDiskIo.py" LogicalName="GuestDiskIo.py" />
+    <EmbeddedResource Include="$(GuestSamplerShellRoot)/GuestCpu.sh" LogicalName="GuestCpu.sh" />
+    <EmbeddedResource Include="$(GuestSamplerShellRoot)/GuestCommands.sh" LogicalName="GuestCommands.sh" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.0" />
     <PackageReference Include="System.Management" Version="10.0.0" />
   </ItemGroup>

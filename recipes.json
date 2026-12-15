@@ -22,7 +22,11 @@
       "dockerfile": {
         "path": "Dockerfile",
         "stage": "package"
-      }
+      },
+      "with": [
+        "joshmouch/ai-fleet-guest-sampler-python=/samplers/python#GuestDiskIo.py",
+        "joshmouch/ai-fleet-guest-sampler-shell=/samplers/shell#GuestCpu.sh,GuestCommands.sh"
+      ]
     }
   },
   "release": {
