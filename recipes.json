@@ -1,7 +1,6 @@
 {
   "recipes": [
     "dotnet-repo",
-    "host-build",
     "package"
   ],
   "buildOutcomes": {
