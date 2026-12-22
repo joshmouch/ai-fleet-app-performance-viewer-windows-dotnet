@@ -1,7 +1,8 @@
 {
   "recipes": [
     "dotnet-repo",
-    "package"
+    "package",
+    "node-repo"
   ],
   "buildOutcomes": {
     "host-package-windows-x64": {
