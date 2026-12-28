@@ -29,24 +29,28 @@ internal sealed class WindowsResourceCounters : IDisposable
         var cpuSample = new CpuResourceMeasurements(split?.Overall.Total ?? busy, processors,
             split?.Overall.Windows, split?.Overall.VirtualMachines, split?.Overall.Hypervisor);
 
-        DiskReading[] rates = [];
+        var byNumber = new Dictionary<int, DiskReading?>();
         try
         {
-            if (disks != null) rates = disks.Read().Values.ToArray();
+            if (disks != null)
+                foreach (var rate in disks.Read().Values)
+                    byNumber.TryAdd(rate.Number, rate);
         }
         catch (InvalidOperationException) { }
-        var byNumber = rates.GroupBy(rate => rate.Number).ToDictionary(group => group.Key, group => group.First());
-        var measured = byNumber.Keys.Concat(files.Select(row => row.Number)).Distinct().Select(number =>
+        var now = Stopwatch.GetTimestamp();
+        foreach (var row in files)
         {
-            var rate = byNumber.TryGetValue(number, out var available) ? (DiskReading?)available : null;
+            byNumber.TryAdd(row.Number, null);
+            if (FileIoKey.IsVirtualDisk(row.File.Path))
+                virtualDisks[(row.Number, VmDiskIo.Normalize(row.File.Path))] = now;
+        }
+        var measured = byNumber.Select(row =>
+        {
+            var (number, rate) = row;
             var identity = inventory.GetValueOrDefault(number);
             return new DiskResourceMeasurement(number, identity?.Name ?? $"Disk {number}", identity?.Kind,
                 identity?.AccessPaths ?? [], identity?.IsStorageSpaces ?? false, rate?.ReadMiB, rate?.WriteMiB, rate?.Active);
         }).ToArray();
-        var now = Stopwatch.GetTimestamp();
-        foreach (var row in files)
-            if (FileIoKey.IsVirtualDisk(row.File.Path))
-                virtualDisks[(row.Number, VmDiskIo.Normalize(row.File.Path))] = now;
         foreach (var old in virtualDisks.Where(x => Stopwatch.GetElapsedTime(x.Value, now).TotalSeconds >= VolumeFileIo.WindowSeconds).ToArray())
             virtualDisks.Remove(old.Key);
         var backing = virtualDisks.Keys

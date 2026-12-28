@@ -10,8 +10,10 @@ internal sealed class WindowsGuestSamples : IAsyncDisposable
     private readonly VolumePathIndex paths;
     private readonly CancellationTokenSource stop = new();
     private readonly GuestDiskWatches watches = new();
+    private readonly CpuProcessSampler.GuestCpuCounters cpuCounters = new();
     private Task<(CpuExpansionTarget[] Targets, Dictionary<string, VmDiskOwners> Disks, string Status)> discovery;
     private CpuExpansionTarget[] targets = [];
+    private HashSet<string> selectedGuests = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, VmDiskOwners> disks;
     private string inventoryStatus, cpuStatus;
     private long discovered;
@@ -48,6 +50,7 @@ internal sealed class WindowsGuestSamples : IAsyncDisposable
         {
             (targets, disks, inventoryStatus) = await discovery;
             discovery = null;
+            selectedGuests = targets.Select(target => target.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             VmDiskIo.RetainCpuSessions(targets.Where(t => !t.IsWsl).Select(t => t.Name));
         }
         if (discovery == null && Stopwatch.GetElapsedTime(discovered) >= TimeSpan.FromMinutes(1))
@@ -59,7 +62,7 @@ internal sealed class WindowsGuestSamples : IAsyncDisposable
             var cancellation = stop.Token;
             pendingCpu = Task.Run(async () =>
             {
-                var sample = await CpuProcessSampler.ReadCluster(selected, cancellation, snapshot, host, interval);
+                var sample = await CpuProcessSampler.ReadCluster(selected, cancellation, snapshot, host, interval, cpuCounters);
                 return new GuestCpuWindow(sample.Host.End.Value, sample);
             }, cancellation);
         }
@@ -80,31 +83,36 @@ internal sealed class WindowsGuestSamples : IAsyncDisposable
         if (part && pendingCpu is { IsCompleted: false } pending)
             await Task.WhenAny(pending, Task.Delay(TimeSpan.FromMilliseconds(150), stop.Token));
         await ConsumeCpu();
-        var selected = targets.Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var groups = GuestDiskWatches.Candidates(snapshot.Entries, disks, selected);
-        watches.Track(groups.Select(g => g.Key), selected);
+        var groups = GuestDiskWatches.Candidates(snapshot.Entries, disks, selectedGuests);
+        watches.Track(groups.Select(g => g.Key), selectedGuests);
+        var end = snapshot.End;
+        var start = end.AddSeconds(-snapshot.Seconds);
         var guests = groups.Select(group =>
         {
             var disk = group.Key;
             var sample = watches.Read(disk);
             if (sample == null) return null;
-            var end = snapshot.End;
-            var start = end.AddSeconds(-snapshot.Seconds);
-            var selectedSamples = part ? (sample.Samples ?? []).Where(row => row.End > start && row.End <= end).ToArray() : [];
-            var paths = sample.Paths;
+            var paths = part ? new Dictionary<FileIoKey, FileIoTotals>() : sample.Paths;
             var seconds = sample.Seconds;
+            bool limited = sample.Limited;
             if (part)
             {
-                paths = new();
-                foreach (var measured in selectedSamples)
+                seconds = 0;
+                limited = false;
+                foreach (var measured in sample.Samples)
+                {
+                    if (measured.End <= start || measured.End > end)
+                        continue;
                     foreach (var row in measured.Value.Rows)
                         row.AddTo(paths);
-                seconds = selectedSamples.Sum(row => row.Value.Seconds);
+                    seconds += measured.Value.Seconds;
+                    limited |= measured.Value.Limited;
+                }
             }
             var files = paths.Select(p => new MeasuredFile(p.Key, p.Value)).ToArray();
             return new GuestDiskWindow(disk.VMName, disk.ExpansionTarget, sample.Device,
                 group.Select(p => p.Key.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-                seconds, files, part ? selectedSamples.Any(row => row.Value.Limited) : sample.Limited, sample.Error);
+                seconds, files, limited, sample.Error);
         }).OfType<GuestDiskWindow>().ToArray();
         var cpu = lastCpu != null && (part ? lastCpu.End == hostEnd :
             snapshot.End - lastCpu.End <= interval + TimeSpan.FromSeconds(10)) ? lastCpu : null;
@@ -122,6 +130,7 @@ internal sealed class WindowsGuestSamples : IAsyncDisposable
         catch (Exception) when (stop.IsCancellationRequested) { }
         finally
         {
+            cpuCounters.Dispose();
             VmDiskIo.RetainCpuSessions(Array.Empty<string>());
             stop.Dispose();
         }

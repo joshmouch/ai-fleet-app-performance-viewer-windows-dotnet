@@ -908,12 +908,35 @@ internal sealed class GuestIoWatch : IDisposable
 {
     private readonly System.Threading.CancellationTokenSource stop = new();
     private readonly Queue<(long Completed, GuestIoSample Sample)> frames = new();
-    private volatile Snapshot current = new(new(), new(), null, 0, 0, 0, 0, false, 0, null);
+    private volatile Snapshot current = new(null, 0, 0, 0, 0, false, 0, null, []);
     private readonly VmDisk disk;
 
-    public sealed record Snapshot(Dictionary<FileIoKey, FileIoTotals> Paths, Dictionary<FileIoKey, FileIoTotals> Processes,
-        string Device, int Seconds, double DiskSeconds, long DiskReadBytes, long DiskWriteBytes,
-        bool Limited, long Latest, string Error, TimedSample[] Samples = null);
+    public sealed record Snapshot(string Device, int Seconds, double DiskSeconds, long DiskReadBytes,
+        long DiskWriteBytes, bool Limited, long Latest, string Error, TimedSample[] Samples)
+    {
+        // Interval consumers read individual samples. Build rolling detail rows only when requested.
+        private readonly Lazy<Dictionary<FileIoKey, FileIoTotals>> paths = new(() =>
+        {
+            var totals = new Dictionary<FileIoKey, FileIoTotals>();
+            foreach (var frame in Samples)
+                foreach (var row in frame.Value.Rows)
+                    row.AddTo(totals);
+            return totals;
+        });
+        private Dictionary<FileIoKey, FileIoTotals> processes;
+
+        public Dictionary<FileIoKey, FileIoTotals> Paths => paths.Value;
+        public Dictionary<FileIoKey, FileIoTotals> Processes =>
+            System.Threading.LazyInitializer.EnsureInitialized(ref processes, SumProcesses);
+
+        private Dictionary<FileIoKey, FileIoTotals> SumProcesses()
+        {
+            var totals = new Dictionary<FileIoKey, FileIoTotals>();
+            foreach (var entry in Paths)
+                FileIoTotals.AddTo(totals, entry.Key.ProcessKey, entry.Value);
+            return totals;
+        }
+    }
     public sealed record TimedSample(DateTimeOffset End, GuestIoSample Value);
 
     public GuestIoWatch(VmDisk disk)
@@ -927,8 +950,7 @@ internal sealed class GuestIoWatch : IDisposable
     {
         var snapshot = current;
         if (snapshot.Latest != 0 && Stopwatch.GetElapsedTime(snapshot.Latest).TotalSeconds >= VolumeFileIo.WindowSeconds)
-            return snapshot with { Paths = new(), Processes = new(), Device = null, Seconds = 0, DiskSeconds = 0,
-                DiskReadBytes = 0, DiskWriteBytes = 0, Limited = false, Latest = 0, Samples = [] };
+            return new Snapshot(null, 0, 0, 0, 0, false, 0, snapshot.Error, []);
         return snapshot;
     }
 
@@ -965,8 +987,6 @@ internal sealed class GuestIoWatch : IDisposable
         while (frames.TryPeek(out var oldest) && Stopwatch.GetElapsedTime(oldest.Completed, now).TotalSeconds >= VolumeFileIo.WindowSeconds)
             frames.Dequeue();
 
-        var paths = new Dictionary<FileIoKey, FileIoTotals>();
-        var processes = new Dictionary<FileIoKey, FileIoTotals>();
         long latest = 0, diskRead = 0, diskWrite = 0;
         int seconds = 0;
         double diskSeconds = 0;
@@ -982,13 +1002,9 @@ internal sealed class GuestIoWatch : IDisposable
             diskRead += sample.DiskReadBytes;
             diskWrite += sample.DiskWriteBytes;
             limited |= sample.Limited;
-            foreach (var row in sample.Rows)
-                row.AddTo(paths);
         }
-        foreach (var entry in paths)
-            FileIoTotals.AddTo(processes, entry.Key.ProcessKey, entry.Value);
         var ended = DateTimeOffset.UtcNow;
-        current = new Snapshot(paths, processes, device, seconds, diskSeconds, diskRead, diskWrite, limited, latest, error,
+        current = new Snapshot(device, seconds, diskSeconds, diskRead, diskWrite, limited, latest, error,
             frames.Select(frame => new TimedSample(ended - Stopwatch.GetElapsedTime(frame.Completed, now), frame.Sample)).ToArray());
     }
 

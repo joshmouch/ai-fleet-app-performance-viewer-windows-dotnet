@@ -105,33 +105,30 @@ internal static class CpuProcessSampler
         return owners.Select(guest => new GuestOwner(guest.Name, processesByWorker[guest.WorkerPid])).ToArray();
     }
 
-    /// <summary>One cluster CPU sample. Its process starts, registry and WMI reads are synchronous, so the caller runs it on
-    /// the thread pool.</summary>
+    /// <summary>One cluster CPU sample, using the process and guest inventory already available to the caller.</summary>
     public static async Task<ClusterCpuSample> ReadCluster(CpuExpansionTarget[] targets, CancellationToken cancellation,
         IReadOnlyList<WindowsProcesses.Entry> snapshot = null, Task<CpuProcessSample> hostSample = null,
-        TimeSpan? interval = null)
+        TimeSpan? interval = null, GuestCpuCounters counters = null)
     {
         using var ownedHost = hostSample == null ? new WindowsProcessCpu() : null;
+        using var transientCounters = counters == null ? new GuestCpuCounters() : null;
+        counters ??= transientCounters;
         if (hostSample == null)
         {
             snapshot = ownedHost.Snapshot;
             hostSample = ReadHost(cancellation, interval, ownedHost);
         }
         var hostTask = hostSample;
-        var hypervisorTask = Task.Run(() => ReadGuestBudgets(targets, interval ?? TimeSpan.FromSeconds(1), cancellation), cancellation);
+        var hypervisorTask = Task.Run(() => counters.Read(targets, interval ?? TimeSpan.FromSeconds(1), cancellation), cancellation);
         var selected = targets.Where(target => !target.IsWsl).Select(target => target.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        bool expandWsl = targets.Any(target => target.IsWsl);
-        int? wslPid = expandWsl ? FindWslProcess(snapshot)?.Pid : null;
-        var wslNames = wslPid.HasValue ? ReadRunningWslDistros(cancellation)
-            : Task.FromResult((Distros: Array.Empty<WslDistro>(), Failure: (string)null));
+        var wsl = targets.FirstOrDefault(target => target.IsWsl);
+        int? wslPid = wsl == null ? null : FindWslProcess(snapshot)?.Pid;
+        var wslTask = ReadRunningWsl(wslPid, cancellation);
         var owners = selected.Count == 0 ? Array.Empty<GuestOwner>() : ReadGuestOwners(selected, snapshot);
-        var (distrosToSample, listFailure) = await wslNames.ConfigureAwait(false);
-        cancellation.ThrowIfCancellationRequested();
         var guestTasks = targets.Where(target => !target.IsWsl)
             .Select(async target => (Target: target, Read: await ReadGuest(target.Name, cancellation).ConfigureAwait(false)))
             .ToArray();
-        var wslTask = ReadWsl(distrosToSample.Select(distro => distro.Name).ToArray(), cancellation);
         await Task.WhenAll(guestTasks.Cast<Task>().Append(hostTask).Append(wslTask).Append(hypervisorTask)).ConfigureAwait(false);
 
         var host = await hostTask.ConfigureAwait(false);
@@ -144,7 +141,7 @@ internal static class CpuProcessSampler
             var (target, (sample, failure)) = await task.ConfigureAwait(false);
             var owner = owners.FirstOrDefault(owner => owner.Name == target.Name);
             var wrappers = host.Rows.Where(row => owner?.AccountingPids.Contains(row.Pid) == true).ToArray();
-            double? budget = budgets.GetValueOrDefault(target) ?? (wrappers.Length > 0 ? wrappers.Sum(row => row.Cores) : null);
+            double? budget = budgets.TryGetValue(target, out double measured) ? measured : wrappers.Length > 0 ? wrappers.Sum(row => row.Cores) : null;
             var rows = sample == null ? Array.Empty<CpuProcessRow>() : Scale(sample, sample.TotalCores, budget);
             coverage.Add(new GuestCpuCoverage(target.Name, budget, AssignedCores(rows), sample != null, failure, budget.HasValue ? wrappers : []));
             if (rows.Length > 0)
@@ -152,14 +149,14 @@ internal static class CpuProcessSampler
             if (budget.HasValue)
                 replacedPids.UnionWith(wrappers.Select(row => row.Pid));
         }
-        if (targets.FirstOrDefault(target => target.IsWsl) is { } wsl)
+        if (wsl != null)
         {
-            var reads = await wslTask.ConfigureAwait(false);
+            var (reads, listFailure) = await wslTask.ConfigureAwait(false);
             var distros = reads.Where(read => read.Sample != null).ToArray();
             string distroFailures = string.Join("; ", reads.Where(read => read.Failure != null)
                 .Select(read => $"{read.Name}: {read.Failure}"));
             var wrapper = host.Rows.FirstOrDefault(row => row.Pid == wslPid);
-            double? budget = budgets.GetValueOrDefault(wsl) ?? wrapper?.Cores;
+            double? budget = budgets.TryGetValue(wsl, out double measured) ? measured : wrapper?.Cores;
             var distroRows = Array.Empty<CpuMachineProcesses>();
             if (distros.Length > 0)
             {
@@ -179,28 +176,52 @@ internal static class CpuProcessSampler
             expanded.ToArray(), coverage.ToArray());
     }
 
-    private static async Task<Dictionary<CpuExpansionTarget, double?>> ReadGuestBudgets(
-        CpuExpansionTarget[] targets, TimeSpan interval, CancellationToken cancellation)
+    // A collector runs one guest CPU sample at a time. Reuse the query across its consecutive windows.
+    internal sealed class GuestCpuCounters : IDisposable
     {
-        var result = new Dictionary<CpuExpansionTarget, double?>();
-        if (!targets.Any(target => target.CounterPrefix != null))
-            return result;
-        try
+        private PdhQuery query;
+
+        internal async Task<Dictionary<CpuExpansionTarget, double>> Read(
+            CpuExpansionTarget[] targets, TimeSpan interval, CancellationToken cancellation)
         {
-            using var query = new PdhQuery(@"\Hyper-V Hypervisor Virtual Processor(*)\% Guest Run Time");
-            await Task.Delay(interval, cancellation).ConfigureAwait(false);
-            query.Collect();
-            var values = query.Read(0);
-            foreach (var target in targets.Where(target => target.CounterPrefix != null))
+            var result = new Dictionary<CpuExpansionTarget, double>();
+            if (!targets.Any(target => target.CounterInstance != null))
+                return result;
+            try
             {
-                var processors = values.Where(pair => pair.Key.StartsWith(target.CounterPrefix, StringComparison.OrdinalIgnoreCase)
-                    && int.TryParse(pair.Key.AsSpan(target.CounterPrefix.Length), out _)).ToArray();
-                if (processors.Length > 0)
-                    result.Add(target, processors.Sum(pair => Math.Clamp(pair.Value, 0, 100)) / 100);
+                if (query == null)
+                    query = new PdhQuery(@"\Hyper-V Hypervisor Virtual Processor(*)\% Guest Run Time");
+                else
+                    query.Collect();
+                await Task.Delay(interval, cancellation).ConfigureAwait(false);
+                query.Collect();
+                var values = query.Read(0);
+                foreach (var target in targets)
+                {
+                    string prefix = target.CounterPrefix;
+                    if (prefix == null)
+                        continue;
+                    double? sum = null;
+                    foreach (var (name, value) in values)
+                        if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                            int.TryParse(name.AsSpan(prefix.Length), out _))
+                            sum = (sum ?? 0) + Math.Clamp(value, 0, 100);
+                    if (sum.HasValue)
+                        result.Add(target, sum.Value / 100);
+                }
             }
+            catch (InvalidOperationException)
+            {
+                Dispose();
+            }
+            return result;
         }
-        catch (InvalidOperationException) { }
-        return result;
+
+        public void Dispose()
+        {
+            query?.Dispose();
+            query = null;
+        }
     }
 
     private static CpuProcessRow[] Scale(CpuProcessSample sample, double busy, double? budget) =>
@@ -215,16 +236,33 @@ internal static class CpuProcessSampler
 
     private static WindowsProcesses.Entry? FindWslProcess(IReadOnlyList<WindowsProcesses.Entry> snapshot)
     {
-        var matches = snapshot.Where(entry => entry.Name.Equals("vmmemWSL", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-        return matches.Length == 1 ? matches[0] : null;
+        WindowsProcesses.Entry? match = null;
+        foreach (var entry in snapshot)
+        {
+            if (!entry.Name.Equals("vmmemWSL", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (match.HasValue)
+                return null;
+            match = entry;
+        }
+        return match;
     }
 
-    /// <summary>Every distro's sample or, for one that failed, the reason.</summary>
-    private static Task<(string Name, CpuProcessSample Sample, string Failure)[]> ReadWsl(string[] names,
-        CancellationToken cancellation)
+    private static async Task<((string Name, CpuProcessSample Sample, string Failure)[] Reads, string ListFailure)>
+        ReadRunningWsl(int? pid, CancellationToken cancellation)
     {
+        if (!pid.HasValue)
+            return ([], null);
+
+        var (distros, failure) = await ReadRunningWslDistros(cancellation).ConfigureAwait(false);
+        cancellation.ThrowIfCancellationRequested();
+        if (distros.Length == 0)
+            return ([], failure);
+
         string code = VmDiskIo.ReadScript("GuestCpu.sh");
-        return Task.WhenAll(names.Select(name => ReadWslDistro(name, code, cancellation)));
+        var reads = await Task.WhenAll(distros.Select(distro => ReadWslDistro(distro.Name, code, cancellation)))
+            .ConfigureAwait(false);
+        return (reads, failure);
     }
 
     internal sealed record WslDistro(string Name, string Vhdx);
